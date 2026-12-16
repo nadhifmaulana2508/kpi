@@ -6,7 +6,7 @@ use App\Http\Middleware\EnsureDemoEnvironment;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
-    return view('welcome');
+    return response()->file(public_path('tera/index.html'));
 });
 
 Route::prefix('api/v1')->middleware(EnsureDemoEnvironment::class)->group(function (): void {

@@ -1,6 +1,9 @@
 *.log
 .DS_Store
 .env
+.env.*
+!.env.example
+!.env.test
 .env.backup
 .env.production
 .phpactor.json
@@ -14,7 +17,11 @@
 /.zed
 /auth.json
 /node_modules
+/.svelte-kit
+/build
+/.output
 /public/build
+/public/tera
 /public/fonts-manifest.dev.json
 /public/hot
 /public/storage

@@ -478,3 +478,11 @@ Pilih salah satu identitas self-service dari pencarian login, isi KPI yang muncu
 - Frontend: `npm.cmd run check` lulus dengan 0 error dan 0 warning. PHP lint untuk controller yang baru berubah belum dapat dijalankan dari shell ini karena executable Herd berada di luar akses workspace.
 - Reset uji Teller 22 November: satu kontrak penilaian, empat item KPI, lima keputusan reviewer, dan 21 event audit terkait dihapus dari SQLite lokal agar dapat diisi ulang.
 - Reset ulang setelah uji alur reviewer 22 November: kontrak final Teller, empat item KPI, dua keputusan reviewer, satu komentar, dan 18 event audit terkait dihapus agar uji dapat dimulai lagi.
+
+## Penyatuan frontend dan backend untuk aaPanel — 16 Desember 2026
+
+- Source Laravel, `composer.json`, source SvelteKit di `src/`, dan `package.json` sekarang berada di root repository; folder `backend/` dan `frontend/` sudah tidak dipakai.
+- `npm run build` membuat frontend statis ke `public/tera`. Route Laravel `/` menyajikan halaman utama, dan aset frontend memakai path satu domain `/tera/...`.
+- Deploy aaPanel memakai satu PHP Project dengan document root `<root-project>/public`; Composer dan npm dijalankan dari root repository. Tidak perlu Node.js Project terpisah.
+- Panduan diperbarui di `README.md` dan `docs/SETUP_LOCAL.md`. File `.env`, SQLite lokal, `vendor/`, `node_modules/`, dan hasil build tetap dikecualikan dari Git.
+- Verifikasi: production build berhasil; Pint lulus; status migrasi lokal terbaca; halaman root, icon, dan JavaScript asset merespons HTTP 200 saat `APP_KEY` tersedia.

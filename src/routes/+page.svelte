@@ -3705,7 +3705,7 @@
 <svelte:head>
 	<title>Tera · Kinerja BKK Jateng</title>
 	<meta name="description" content="Ruang kerja kinerja BKK Jateng." />
-	<link rel="icon" type="image/svg+xml" href="/tera-mark.svg" />
+	<link rel="icon" type="image/svg+xml" href="/tera/tera-mark.svg" />
 </svelte:head>
 
 <svelte:window onkeydown={handleWindowKeydown} />

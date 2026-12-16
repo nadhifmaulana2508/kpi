@@ -1,5 +1,5 @@
 {
-	"name": "frontend",
+	"name": "tera-kpi",
 	"version": "0.0.1",
 	"private": true,
 	"type": "module",
@@ -9,8 +9,7 @@
 	},
 	"scripts": {
 		"dev": "vite dev",
-		"build": "vite build",
-		"start": "npm run build && node build/index.js",
+		"build": "svelte-kit sync && vite build",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -20,8 +19,7 @@
 		"@fontsource-variable/inter": "^5.3.0",
 		"@internationalized/date": "^3.12.4",
 		"@lucide/svelte": "^1.70.0",
-		"@sveltejs/adapter-auto": "^8.0.0",
-		"@sveltejs/adapter-node": "^6.0.6",
+		"@sveltejs/adapter-static": "^4.0.1",
 		"@sveltejs/kit": "^3.0.0",
 		"@sveltejs/vite-plugin-svelte": "^7.2.0",
 		"@tailwindcss/vite": "^4.3.0",

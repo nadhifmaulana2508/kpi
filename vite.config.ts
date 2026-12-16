@@ -1,5 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
-import adapter from '@sveltejs/adapter-node';
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig, loadEnv } from 'vite';
 
@@ -17,8 +17,8 @@ export default defineConfig(({ mode }) => {
 						filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 				},
 
-				// aaPanel runs the production build as a Node.js service.
-				adapter: adapter()
+				adapter: adapter({ pages: 'public/tera', assets: 'public/tera' }),
+				paths: { base: '/tera', relative: false }
 			})
 		],
 		server: {
