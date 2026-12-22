@@ -16,9 +16,11 @@ use RuntimeException;
 
 class KepalaSubBidangKreditKpiSeeder extends Seeder
 {
-    private const POSITION_ID = 'DEMO-POS-KASUBBID-KREDIT';
+    private const POSITION_ID = 'SIMPEG-JAB-90';
 
-    private const VERSION_PREFIX = 'DEMO-POSITION-KPI-VERSION-KASUBBID-KREDIT-BISNIS-V';
+    private const SIMPEG_CODE = '90';
+
+    private const VERSION_PREFIX = 'DEMO-POSITION-KPI-VERSION-SIMPEG-JAB-90-BISNIS-V';
 
     public function run(): void
     {
@@ -38,10 +40,11 @@ class KepalaSubBidangKreditKpiSeeder extends Seeder
 
         DB::transaction(function () use ($indicators, $weightTotal): void {
             $position = Position::query()->firstOrCreate(
-                ['id' => self::POSITION_ID],
+                ['simpeg_code' => self::SIMPEG_CODE],
                 [
+                    'id' => self::POSITION_ID,
                     'name' => 'Kepala Sub Bidang Kredit',
-                    'group_name' => 'Kredit',
+                    'group_name' => 'PS',
                     'access_role' => 'KEPALA_SUB_BIDANG',
                     'demo_only' => true,
                 ],
@@ -69,7 +72,7 @@ class KepalaSubBidangKreditKpiSeeder extends Seeder
             foreach ($indicators as $index => $indicator) {
                 $itemNumber = str_pad((string) ($index + 1), 2, '0', STR_PAD_LEFT);
                 $definition = KpiDefinition::query()->updateOrCreate(
-                    ['id' => 'DEMO-KPI-KASUBBID-KREDIT-BISNIS-'.$itemNumber.'-V1'],
+                    ['id' => 'DEMO-KPI-SIMPEG-JAB-90-BISNIS-'.$itemNumber.'-V1'],
                     [
                         'position_id' => $position->id,
                         'code' => $indicator['code'],
@@ -118,7 +121,7 @@ class KepalaSubBidangKreditKpiSeeder extends Seeder
                 $itemNumber = str_pad((string) ($index + 1), 2, '0', STR_PAD_LEFT);
 
                 PositionKpiVersionItem::query()->create([
-                    'id' => 'DEMO-POSITION-KPI-ITEM-KASUBBID-KREDIT-BISNIS-'.$itemNumber.'-V'.$versionNumber,
+                    'id' => 'DEMO-POSITION-KPI-ITEM-SIMPEG-JAB-90-BISNIS-'.$itemNumber.'-V'.$versionNumber,
                     'position_kpi_version_id' => $version->id,
                     'kpi_definition_id' => $definition->id,
                     'target' => $indicator['target'],
