@@ -12,6 +12,10 @@ use App\Services\AccessRoleResolver;
 use App\Services\DemoScoreCalculator;
 use App\Services\PositionKpiVersionService;
 use App\Services\ReviewerChainResolver;
+use App\Services\SimpegApiClient;
+use App\Services\SimpegApiException;
+use App\Services\SimpegAssignmentSynchronizer;
+use App\Services\SimpegPositionCatalogSynchronizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -25,6 +29,9 @@ class ContractController extends Controller
         DemoScoreCalculator $scores,
         ReviewerChainResolver $reviewers,
         PositionKpiVersionService $positionKpiVersions,
+        SimpegApiClient $simpeg,
+        SimpegAssignmentSynchronizer $simpegAssignments,
+        SimpegPositionCatalogSynchronizer $positionCatalog,
     ): JsonResponse {
         $validated = $request->validate([
             'cycle_id' => ['nullable', 'string'],
@@ -32,17 +39,6 @@ class ContractController extends Controller
 
         /** @var Employee $employee */
         $employee = $request->user();
-        $assignment = $employee->activeAssignment()
-            ->demoOnly()
-            ->with(['position', 'orgUnit'])
-            ->firstOrFail();
-
-        abort_unless(
-            in_array($assignment->position->access_role, ['PEGAWAI', 'KEPALA_SUB_BIDANG', 'KEPALA_BIDANG'], true),
-            403,
-            'Penilaian mandiri belum tersedia untuk jabatan ini.',
-        );
-
         $cycleQuery = KpiCycle::query()
             ->where('demo_only', true)
             ->where('status', 'OPEN');
@@ -53,6 +49,52 @@ class ContractController extends Controller
 
         $cycle = $cycleQuery->orderByDesc('starts_at')->orderByDesc('created_at')->first();
         abort_if(! $cycle, 409, 'Admin belum membuka periode penilaian.');
+        $assignmentAsOf = $cycle->starts_at->toDateString();
+
+        if ($request->session()->has('sso_identity_id')) {
+            try {
+                $positionCatalog->synchronize();
+                $hierarchy = $simpeg->employeeHierarchy($employee->id, $assignmentAsOf);
+                DB::transaction(function () use ($employee, $assignmentAsOf, $hierarchy, $simpegAssignments): void {
+                    $simpegAssignments->synchronize($employee, [$assignmentAsOf => $hierarchy]);
+                });
+
+                if (trim((string) data_get($hierarchy, 'pegawai.status_aktif_saat_ini', '')) !== '1') {
+                    return response()->json(['error' => [
+                        'code' => 'SIMPEG_EMPLOYEE_INACTIVE',
+                        'message' => 'Status pegawai pada SIMPEG tidak aktif.',
+                    ]], 403);
+                }
+            } catch (SimpegApiException $exception) {
+                return response()->json(['error' => [
+                    'code' => $exception->errorCode,
+                    'message' => $exception->getMessage(),
+                ]], $exception->httpStatus);
+            }
+        }
+
+        $effectiveAssignments = $employee->assignments()
+            ->demoOnly()
+            ->where('is_primary', true)
+            ->whereDate('starts_at', '<=', $assignmentAsOf)
+            ->where(fn (Builder $query): Builder => $query
+                ->whereNull('ends_at')
+                ->orWhereDate('ends_at', '>=', $assignmentAsOf))
+            ->with(['position', 'orgUnit'])
+            ->orderByDesc('starts_at')
+            ->orderByDesc('id')
+            ->limit(2)
+            ->get();
+
+        abort_if($effectiveAssignments->count() > 1, 409, 'Terdapat lebih dari satu penempatan efektif pada tanggal mulai periode KPI.');
+        $assignment = $effectiveAssignments->first();
+        abort_if(! $assignment, 422, 'Penempatan SIMPEG belum tersedia pada tanggal mulai periode KPI. Silakan masuk kembali agar data jabatan tersinkron.');
+        abort_unless(
+            $assignment->position->simpeg_code !== null
+                || in_array($assignment->position->access_role, ['PEGAWAI', 'KEPALA_SUB_BIDANG', 'KEPALA_BIDANG'], true),
+            403,
+            'Penilaian mandiri belum tersedia untuk jabatan ini.',
+        );
 
         $existing = PerformanceContract::query()
             ->demoOnly()
@@ -78,7 +120,7 @@ class ContractController extends Controller
             abort_if(in_array($definition->score_type, ['Q', 'L'], true) && $target > 100, 422, 'Tipe Q/L memakai skala sampai 100.');
         }
 
-        $contract = DB::transaction(function () use ($employee, $assignment, $cycle, $positionKpiVersion, $versionItems, $reviewers): PerformanceContract {
+        $contract = DB::transaction(function () use ($employee, $assignment, $assignmentAsOf, $cycle, $positionKpiVersion, $versionItems, $reviewers): PerformanceContract {
             $contract = PerformanceContract::query()->create([
                 'id' => 'DEMO-CONTRACT-SELF-'.Str::uuid(),
                 'cycle_id' => $cycle->id,
@@ -89,9 +131,11 @@ class ContractController extends Controller
                 'position_kpi_version_id' => $positionKpiVersion->id,
                 'reviewer_employee_id' => null,
                 'assignment_snapshot' => [
+                    'as_of' => $assignmentAsOf,
                     'employee_id' => $employee->id,
                     'position_id' => $assignment->position_id,
                     'position_name' => $assignment->position->name,
+                    'simpeg_position_code' => $assignment->position->simpeg_code,
                     'org_unit_id' => $assignment->org_unit_id,
                     'org_unit_name' => $assignment->orgUnit->name,
                     'kpi_package_version' => [
@@ -107,7 +151,7 @@ class ContractController extends Controller
                             'weight' => (float) $item->weight,
                         ])->all(),
                     ],
-                    'reviewer_assignment' => 'Penilai ditentukan dari hirarki jabatan saat pengajuan.',
+                    'reviewer_assignment' => 'Penilai ditentukan dari hirarki SIMPEG yang berlaku pada tanggal mulai periode KPI.',
                 ],
                 'behavior_evaluation' => null,
                 'status' => 'DRAFT',
@@ -153,7 +197,7 @@ class ContractController extends Controller
                 $slotSnapshot[$slot] = [
                     'employee_id' => $reviewer?->id,
                     'name' => $reviewer?->display_name,
-                    'position_name' => $reviewer?->activeAssignment()->demoOnly()->with('position')->first()?->position?->name,
+                    'position_name' => $reviewers->positionNameAt($reviewer, $assignmentAsOf),
                     'state' => $reviewer ? 'READY' : 'SKIPPED',
                 ];
             }
@@ -225,11 +269,16 @@ class ContractController extends Controller
         ]);
     }
 
-    public function show(Request $request, string $contract, DemoScoreCalculator $scores, AccessRoleResolver $roles): JsonResponse
-    {
+    public function show(
+        Request $request,
+        string $contract,
+        DemoScoreCalculator $scores,
+        AccessRoleResolver $roles,
+        ReviewerChainResolver $reviewers,
+    ): JsonResponse {
         $record = PerformanceContract::query()
             ->demoOnly()
-            ->with(['employee', 'position', 'orgUnit', 'reviewer', 'items', 'comments.actor', 'reviewEvents.reviewer'])
+            ->with(['cycle', 'employee', 'position', 'orgUnit', 'reviewer', 'items', 'comments.actor', 'reviewEvents.reviewer'])
             ->findOrFail($contract);
 
         /** @var Employee $employee */
@@ -243,7 +292,36 @@ class ContractController extends Controller
             'Kontrak berada di luar kewenangan identitas aktif.',
         );
 
-        return response()->json(['data' => $this->serialize($record, $scores)]);
+        $data = $this->serialize($record, $scores);
+        if (in_array($record->status, ['DRAFT', 'REVISION'], true)) {
+            $data['review_workflow'] = $this->reviewWorkflowPreview($record, $reviewers);
+        }
+
+        return response()->json(['data' => $data]);
+    }
+
+    /** @return array<string, mixed> */
+    private function reviewWorkflowPreview(PerformanceContract $contract, ReviewerChainResolver $reviewers): array
+    {
+        $assignmentAsOf = $contract->cycle?->starts_at?->toDateString() ?? now()->toDateString();
+        $resolvedSlots = $reviewers->resolve($contract);
+        $slotSnapshot = [];
+
+        foreach (['P1', 'P2'] as $slot) {
+            $reviewer = $resolvedSlots[$slot];
+            $slotSnapshot[$slot] = [
+                'employee_id' => $reviewer?->id,
+                'name' => $reviewer?->display_name,
+                'position_name' => $reviewers->positionNameAt($reviewer, $assignmentAsOf),
+                'state' => $reviewer ? 'READY' : 'SKIPPED',
+            ];
+        }
+
+        return [
+            'reviewer_slots' => $slotSnapshot,
+            'active_slots' => collect($resolvedSlots)->filter()->keys()->values()->all(),
+            'current_slot' => null,
+        ];
     }
 
     public function serialize(PerformanceContract $contract, DemoScoreCalculator $scores): array
@@ -315,6 +393,7 @@ class ContractController extends Controller
                 'behavior_score' => $score['behavior_score'],
                 'final_score' => $score['final_score'],
                 'rating' => $score['rating'],
+                'rating_label' => $score['rating_label'],
                 'valid_weight' => $score['valid_weight'],
                 'quality_gate' => false,
                 'formula_version' => $score['formula_version'],

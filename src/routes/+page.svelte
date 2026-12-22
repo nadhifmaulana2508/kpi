@@ -5,9 +5,14 @@
 		BookOpenText,
 		BriefcaseBusiness,
 		CalendarDays,
+		ChevronDown,
+		ChevronLeft,
+		ChevronRight,
 		ChartNoAxesColumnIncreasing,
 		ClipboardCheck,
 		FileClock,
+		FileDown,
+		Filter,
 		GitBranch,
 		History,
 		Info,
@@ -15,12 +20,18 @@
 		Link2,
 		ListPlus,
 		Menu,
+		PanelLeftClose,
+		PanelLeftOpen,
 		UserRound
 	} from '@lucide/svelte';
 	import { api, ApiError } from '#lib/api.js';
+	import { buildKpiReportPdf } from '#lib/kpi-report-pdf.js';
+	import { buildPositionKpiWorkbook, downloadWorkbook, type PositionKpiWorkbookSheet } from '#lib/position-kpi-workbook.js';
+	import kpiCatalogProposal from '../../database/seeders/data/kpi_catalog_proposal.json';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
 	import ThemeToggle from '#lib/components/theme-toggle.svelte';
 	import WorkspaceSidebar, { type WorkspaceNavigationSection } from '#lib/components/workspace-sidebar.svelte';
 	import './page.css';
@@ -29,9 +40,7 @@
 	let sidebarCollapsed = $state(false);
 	let mobileSidebarOpen = $state(false);
 	onMount(() => {
-		const savedTheme = localStorage.getItem('kpi-theme');
-		isDark = savedTheme ? savedTheme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-		document.documentElement.classList.toggle('dark', isDark);
+		isDark = document.documentElement.classList.contains('dark');
 		sidebarCollapsed = localStorage.getItem('kpi-sidebar-collapsed') === 'true';
 	});
 	function toggleTheme(): void {
@@ -99,10 +108,17 @@
 		access_role: string;
 		access_roles: string[];
 		position_name: string;
+		position_code?: string | null;
 		org_unit_id: string;
 		org_unit_name: string;
 		scope_org_unit_ids: string[];
 		auth_source?: 'DEMO' | 'SSO';
+		profile_source?: 'LOCAL' | 'SSO_WHOAMI';
+		branch_name?: string | null;
+		level?: string | null;
+		group_jabatan?: string | null;
+		email?: string | null;
+		telp?: string | null;
 	};
 	type Cycle = {
 		id: string;
@@ -119,8 +135,25 @@
 	type StaffTrack = StaffTrackKind | null;
 	type StaffWorkspaceTab = 'KPI' | 'BEHAVIOR' | 'APPROVAL' | 'HISTORY';
 	type SelfAssessmentStep = 1 | 2 | 3;
-	type BehaviorKey = 'integrity' | 'service' | 'teamwork' | 'compliance' | 'responsibility';
-	type BehaviorEvaluation = { ratings: Record<BehaviorKey, number> } | null;
+	type BehaviorKey = string;
+	type BehaviorRubric = { score: number; label: string; description: string };
+	type BehaviorCriterion = {
+		id: string;
+		code: string;
+		legacy_key: string | null;
+		name: string;
+		definition: string;
+		sort_order: number;
+		rubrics: BehaviorRubric[];
+	};
+	type BehaviorEvaluation = { ratings: Record<BehaviorKey, number>; examples?: Record<BehaviorKey, string> } | null;
+	type AssessmentScoreWeights = {
+		id: string;
+		kpi_percent: number;
+		attitude_percent: number;
+		updated_by_employee_id: string | null;
+		updated_at: string | null;
+	};
 	type DemoPeriod = {
 		id: string;
 		name: string;
@@ -144,10 +177,14 @@
 		track: StaffTrackKind;
 		periodName: string;
 		cadence: string;
+		positionName: string;
+		orgUnitName: string;
 		startsAt: string;
 		endsAt: string;
 		status: 'DRAFT' | 'SUBMITTED' | 'REVISION' | 'VERIFIED' | 'FINAL';
 		score: number | null;
+		grade: string | null;
+		gradeLabel: string | null;
 		reviewer: string | null;
 		finalDate: string | null;
 		submittedDate: string | null;
@@ -158,6 +195,9 @@
 		reviewerName?: string | null;
 		submittedAt?: string | null;
 	};
+	type HistoryDetailMode = 'FORM' | 'REPORT';
+	type HistoryStepState = 'DONE' | 'CURRENT' | 'PENDING' | 'REVISION' | 'RETURNED';
+	type HistoryStep = { label: string; description: string; state: HistoryStepState };
 	type ReviewTrackFilter = 'ALL' | StaffTrackKind;
 	type ReviewStatusFilter = 'ALL' | 'SUBMITTED' | 'REVISION';
 	type ReviewAgeFilter = 'ALL' | '0_3' | '4_7' | '8_PLUS';
@@ -277,13 +317,17 @@
 		name: string;
 		track: StaffTrackKind;
 		group: string;
-		type: 'Q' | 'N' | 'Z' | 'L';
+		type: 'A' | 'Q' | 'N' | 'Z' | 'L';
 		unit: string;
 		target: number;
 		weight: number;
 		dataSource: string;
 		state: CatalogState;
 		demoOnly: boolean;
+		positionName?: string;
+		definition?: string;
+		scoringFormula?: string;
+		targetNote?: string;
 	};
 	type DemoAssignmentMapping = {
 		selectedIds: string[];
@@ -340,12 +384,13 @@
 		position_id: string;
 		position_name: string;
 		version: number;
-		status: 'ACTIVE' | 'ARCHIVED';
+		status: 'ACTIVE' | 'ARCHIVED' | 'DRAFT';
 		created_at: string | null;
 		items: PositionKpiVersionItem[];
 	};
 	type PositionKpiSetting = {
 		id: string;
+		simpeg_code: string | null;
 		name: string;
 		group_name: string;
 		access_role: string;
@@ -353,6 +398,7 @@
 		versions: PositionKpiVersion[];
 	};
 	type PositionKpiDraftItem = PositionKpiVersionItem & { client_id: string };
+	type PositionKpiPackageFilter = 'ALL' | 'CONFIGURED' | 'UNCONFIGURED';
 	type Dashboard = {
 		cycle: Cycle;
 		counts: { total_contracts: number; ready_contracts: number; submitted_contracts: number };
@@ -404,13 +450,14 @@
 		data: AdminAuditLogEvent[];
 		meta: { page: number; per_page: number; total: number; last_page: number };
 	};
-	type WorkspaceView = 'overview' | 'mine' | 'reviews' | 'assignment' | 'periods' | 'history' | 'monitoring' | 'catalog' | 'mapping' | 'positionKpis' | 'positions' | 'ssoMappings' | 'audit' | 'comparison' | 'auditLog';
+	type WorkspaceView = 'overview' | 'mine' | 'reviews' | 'assignment' | 'periods' | 'history' | 'monitoring' | 'performanceSummary' | 'catalog' | 'mapping' | 'positionKpis' | 'scoreWeights' | 'positions' | 'ssoMappings' | 'audit' | 'comparison' | 'auditLog' | 'profile';
 	type AuditMenuKey = WorkspaceView | 'mine-kpi' | 'mine-behavior' | 'mine-approval' | 'mine-history';
 	type ScoreSummary = {
 		kpi_score: number | null;
 		behavior_score: number | null;
 		final_score: number | null;
 		rating: string | null;
+		rating_label: string | null;
 		valid_weight: number;
 		formula_version: string;
 		demo_only: boolean;
@@ -448,14 +495,101 @@
 		weightPercent: NumericDraft;
 		reason: string;
 	};
+	type AssessmentItemSaveState = 'waiting' | 'pending' | 'saving' | 'saved' | 'error';
+	type ReviewBehaviorSaveState = 'idle' | AssessmentItemSaveState;
+	type AssessmentItemField = 'actual' | 'evidence' | 'note' | 'reason';
 	type Envelope<T> = { data: T };
-	const behaviorCriteria: Array<{ key: BehaviorKey; label: string }> = [
-		{ key: 'integrity', label: 'Integritas' },
-		{ key: 'service', label: 'Orientasi layanan' },
-		{ key: 'teamwork', label: 'Kerja sama' },
-		{ key: 'compliance', label: 'Kepatuhan kerja' },
-		{ key: 'responsibility', label: 'Tanggung jawab' }
-	];
+	type SummaryOption = { id: string; name: string };
+	type SummaryCycle = SummaryOption & { cadence: string; starts_at: string | null; ends_at: string | null };
+	type PerformanceSummaryData = {
+		scope_label: string;
+		summary: {
+			cycle: SummaryCycle | null;
+			average_final_score: number | null;
+			final_count: number;
+			final_status_count: number;
+			unscored_final_count: number;
+			total_count: number;
+			in_progress_count: number;
+			standard_percent: number | null;
+		};
+		filters: {
+			cycles: SummaryCycle[];
+			regions: SummaryOption[];
+			offices: SummaryOption[];
+			positions: SummaryOption[];
+			selected: { cycle_id: string | null; region_id: string | null; office_id: string | null; position_id: string | null };
+		};
+		trend: Array<{ cycle_id: string; period_name: string; starts_at: string; average_final_score: number; final_count: number; standard_percent: number }>;
+		grades: Array<{ grade: 'A' | 'B' | 'C' | 'D' | 'E'; label: string; count: number }>;
+		offices: Array<{ id: string; name: string; final_count: number; total_count: number; average_final_score: number | null }>;
+		under_target: Array<{ code: string; name: string; position_name: string; below_count: number; total_count: number; below_percent: number; penalty_count: number }>;
+	};
+	const performanceSummaryDemo: PerformanceSummaryData = {
+		scope_label: 'Contoh data · cakupan ringkasan kinerja',
+		summary: {
+			cycle: { id: 'DEMO-CYCLE-2026-Q3', name: 'Triwulan 3 2026', cadence: 'QUARTERLY', starts_at: '2026-07-01', ends_at: '2026-09-30' },
+			average_final_score: 94.1,
+			final_count: 1,
+			final_status_count: 1,
+			unscored_final_count: 0,
+			total_count: 7,
+			in_progress_count: 3,
+			standard_percent: 100
+		},
+		filters: {
+			cycles: [
+				{ id: 'DEMO-CYCLE-2026-Q1', name: 'Triwulan 1 2026', cadence: 'QUARTERLY', starts_at: '2026-01-01', ends_at: '2026-03-31' },
+				{ id: 'DEMO-CYCLE-2026-Q2', name: 'Triwulan 2 2026', cadence: 'QUARTERLY', starts_at: '2026-04-01', ends_at: '2026-06-30' },
+				{ id: 'DEMO-CYCLE-2026-Q3', name: 'Triwulan 3 2026', cadence: 'QUARTERLY', starts_at: '2026-07-01', ends_at: '2026-09-30' }
+			],
+			regions: [
+				{ id: 'DEMO-REGION-01', name: 'Wilayah Demo 1' },
+				{ id: 'DEMO-REGION-02', name: 'Wilayah Demo 2' }
+			],
+			offices: [
+				{ id: 'DEMO-OFFICE-KENDAL', name: 'Kantor Cabang Kendal' },
+				{ id: 'DEMO-OFFICE-SEMARANG', name: 'Kantor Cabang Utama Semarang' }
+			],
+			positions: [
+				{ id: 'DEMO-POSITION-AO', name: 'Account Officer (AO) Kredit' },
+				{ id: 'DEMO-POSITION-TI', name: 'Staf Sistem dan Jaringan TI' },
+				{ id: 'DEMO-POSITION-TELLER', name: 'Teller' }
+			],
+			selected: { cycle_id: 'DEMO-CYCLE-2026-Q3', region_id: null, office_id: null, position_id: null }
+		},
+		trend: [
+			{ cycle_id: 'DEMO-CYCLE-2026-Q1', period_name: 'Triwulan 1 2026', starts_at: '2026-01-01', average_final_score: 93.03, final_count: 4, standard_percent: 75 },
+			{ cycle_id: 'DEMO-CYCLE-2026-Q2', period_name: 'Triwulan 2 2026', starts_at: '2026-04-01', average_final_score: 96.74, final_count: 4, standard_percent: 100 },
+			{ cycle_id: 'DEMO-CYCLE-2026-Q3', period_name: 'Triwulan 3 2026', starts_at: '2026-07-01', average_final_score: 94.1, final_count: 1, standard_percent: 100 }
+		],
+		grades: [
+			{ grade: 'A', label: 'Memuaskan', count: 0 },
+			{ grade: 'B', label: 'Baik', count: 1 },
+			{ grade: 'C', label: 'Cukup', count: 0 },
+			{ grade: 'D', label: 'Kurang', count: 0 },
+			{ grade: 'E', label: 'Sangat Kurang', count: 0 }
+		],
+		offices: [
+			{ id: 'DEMO-OFFICE-KENDAL', name: 'Kantor Cabang Kendal', final_count: 0, total_count: 1, average_final_score: null },
+			{ id: 'DEMO-OFFICE-SEMARANG', name: 'Kantor Cabang Utama Semarang', final_count: 1, total_count: 3, average_final_score: 94.1 }
+		],
+		under_target: [
+			{ code: 'AO-KREDIT-NPL', name: 'Rasio NPL Personal', position_name: 'Account Officer (AO) Kredit', below_count: 1, total_count: 1, below_percent: 100, penalty_count: 1 },
+			{ code: 'AO-KREDIT-RR', name: 'Rasio Repayment Rate (RR)', position_name: 'Account Officer (AO) Kredit', below_count: 1, total_count: 1, below_percent: 100, penalty_count: 0 }
+		]
+	};
+	let behaviorCriteria = $state<BehaviorCriterion[]>([]);
+	let assessmentScoreWeights = $state<AssessmentScoreWeights>({
+		id: 'GLOBAL',
+		kpi_percent: 70,
+		attitude_percent: 30,
+		updated_by_employee_id: null,
+		updated_at: null
+	});
+	let assessmentScoreWeightDraft = $state({ kpi_percent: '70', attitude_percent: '30' });
+	let assessmentScoreWeightsLoading = $state(false);
+	let assessmentScoreWeightsBusy = $state(false);
 
 	function demoReviewItems(track: StaffTrackKind, variant: 'first' | 'second'): HistoryItem[] {
 		const business = track === 'BUSINESS';
@@ -511,6 +645,9 @@
 	}
 
 	let currentUser = $state<CurrentUser | null>(null);
+	let profileUser = $state<CurrentUser | null>(null);
+	let profileLoading = $state(false);
+	let profileError = $state('');
 	let identities = $state<DemoIdentity[]>([]);
 	let identitiesLoading = $state(true);
 	let identitiesError = $state('');
@@ -519,6 +656,18 @@
 	let ssoEmployeeId = $state('');
 	let ssoPassword = $state('');
 	let dashboard = $state<Dashboard | null>(null);
+	let performanceSummary = $state<PerformanceSummaryData | null>(performanceSummaryDemo);
+	let performanceSummaryLoading = $state(false);
+	let performanceSummaryFailed = $state(false);
+	let performanceSummaryUsingDemo = $state(true);
+	const performanceSummaryAllOption = '__all__';
+	const performanceSummaryLatestOption = '__latest__';
+	let performanceSummaryFilter = $state({
+		cycle_id: performanceSummaryLatestOption,
+		region_id: performanceSummaryAllOption,
+		office_id: performanceSummaryAllOption,
+		position_id: performanceSummaryAllOption
+	});
 	let cycles = $state<Cycle[]>([]);
 	let kpiDefinitions = $state<KpiDefinition[]>([]);
 	let selectedDefinitionIds = $state<string[]>([]);
@@ -528,9 +677,22 @@
 	let contracts = $state<PerformanceContract[]>([]);
 	let selectedContract = $state<PerformanceContract | null>(null);
 	let staffWorkspaceTab = $state<StaffWorkspaceTab>('KPI');
+	const staffWorkspaceTabs: StaffWorkspaceTab[] = ['KPI', 'BEHAVIOR', 'APPROVAL', 'HISTORY'];
+	const staffWorkspaceTabLabels: Record<StaffWorkspaceTab, string> = {
+		KPI: 'KPI',
+		BEHAVIOR: 'Sikap',
+		APPROVAL: 'Periksa',
+		HISTORY: 'Riwayat tindakan'
+	};
 	let assessmentStep = $state<SelfAssessmentStep>(1);
+	let reviewCorrectionSection = $state<StaffWorkspaceTab>('KPI');
 	let behaviorDraft = $state<Partial<Record<BehaviorKey, string>>>({});
+	let attitudeExamplesDraft = $state<Partial<Record<BehaviorKey, string>>>({});
 	let behaviorRevisionComment = $state('');
+	let reviewBehaviorSaveState = $state<ReviewBehaviorSaveState>('idle');
+	let reviewBehaviorSaveTimer: ReturnType<typeof setTimeout> | undefined;
+	let reviewBehaviorSaveInFlight = false;
+	let reviewBehaviorSaveQueued = false;
 	let auditEvents = $state<AuditEvent[]>([]);
 	let auditLoadFailed = $state(false);
 	let adminAuditEvents = $state<AdminAuditLogEvent[]>([]);
@@ -542,12 +704,21 @@
 	let adminAuditFrom = $state('');
 	let adminAuditTo = $state('');
 	let edits = $state<Record<string, EditItem>>({});
+	let assessmentItemSaveStates = $state<Record<string, AssessmentItemSaveState>>({});
+	let assessmentItemSaveTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+	let assessmentItemSavesInFlight = new Set<string>();
+	let assessmentItemSavesQueued = new Set<string>();
 	let loading = $state(true);
 	let busy = $state(false);
 	let errorMessage = $state('');
 	let successMessage = $state('');
 	let view = $state<WorkspaceView>('overview');
 	let selectedHistoryId = $state('');
+	let historyDetailMode = $state<HistoryDetailMode | null>(null);
+	let historyDetailContract = $state<PerformanceContract | null>(null);
+	let historyDetailLoading = $state(false);
+	let historyDetailError = $state('');
+	let historyDetailRequestNumber = 0;
 	let reviewTrackFilter = $state<ReviewTrackFilter>('ALL');
 	let reviewStatusFilter = $state<ReviewStatusFilter>('ALL');
 	let reviewAgeFilter = $state<ReviewAgeFilter>('ALL');
@@ -567,6 +738,7 @@
 	let comparisonPeriodB = $state('DEMO-PERIOD-002');
 	let catalogTrackFilter = $state<CatalogTrackFilter>('ALL');
 	let catalogStateFilter = $state<CatalogStateFilter>('ALL');
+	let catalogPositionFilter = $state('ALL');
 	let catalogFormTrack = $state<StaffTrackKind>('BUSINESS');
 	let catalogFormCode = $state('');
 	let catalogFormName = $state('');
@@ -587,6 +759,12 @@
 	let positionKpiSettingsBusy = $state(false);
 	let selectedPositionKpiId = $state('');
 	let positionKpiDraftItems = $state<PositionKpiDraftItem[]>([]);
+	let positionKpiSearch = $state('');
+	let positionKpiGroupFilter = $state('ALL');
+	let positionKpiAccessRoleFilter = $state('ALL');
+	let positionKpiPackageFilter = $state<PositionKpiPackageFilter>('ALL');
+	let positionKpiPage = $state(1);
+	const positionKpiPageSize = 10;
 	let selectedPositionId = $state('POS-STAFF-BUSINESS');
 	let positionEditorOpen = $state(false);
 	let positionEditorMode = $state<'CREATE' | 'EDIT'>('CREATE');
@@ -851,6 +1029,27 @@
 			finalByTrack: { BUSINESS: 1, NON_BUSINESS: 0 }
 		}
 	];
+	const workbookDraftCatalogItems: DemoCatalogItem[] = kpiCatalogProposal.indicators.map((indicator) => {
+		const positionKey = indicator.position_name.toLocaleLowerCase('id-ID').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+		return {
+			id: `DEMO-CATALOG-WORKBOOK-${positionKey}-${indicator.catalog_code.replace(/\./g, '-')}`,
+			code: indicator.catalog_code,
+			name: indicator.name,
+			track: indicator.group_name === 'Bisnis' ? 'BUSINESS' : 'NON_BUSINESS',
+			group: indicator.source_group,
+			type: indicator.score_type as DemoCatalogItem['type'],
+			unit: indicator.unit,
+			target: indicator.target,
+			weight: indicator.weight,
+			dataSource: indicator.source_data,
+			state: 'DRAFT',
+			demoOnly: true,
+			positionName: indicator.position_name,
+			definition: indicator.definition,
+			scoringFormula: indicator.scoring_formula,
+			targetNote: indicator.target_note
+		};
+	});
 	let demoCatalogItems = $state<DemoCatalogItem[]>([
 		{ id: 'DEMO-CATALOG-P-001', code: 'DEMO-P-01', name: 'Akuisisi dana demo', track: 'BUSINESS', group: 'Dana', type: 'Q', unit: 'rekening', target: 100, weight: 0.2, dataSource: 'Rekap sistem operasional', state: 'ACTIVE', demoOnly: true },
 		{ id: 'DEMO-CATALOG-P-002', code: 'DEMO-P-02', name: 'Realisasi kredit demo', track: 'BUSINESS', group: 'Kredit', type: 'Q', unit: 'juta rupiah', target: 50, weight: 0.2, dataSource: 'Laporan kredit demo', state: 'ACTIVE', demoOnly: true },
@@ -859,7 +1058,8 @@
 		{ id: 'DEMO-CATALOG-O-001', code: 'DEMO-O-01', name: 'SLA layanan operasional demo', track: 'NON_BUSINESS', group: 'Layanan', type: 'N', unit: 'menit', target: 30, weight: 0.25, dataSource: 'Log layanan demo', state: 'ACTIVE', demoOnly: true },
 		{ id: 'DEMO-CATALOG-O-002', code: 'DEMO-O-02', name: 'Akurasi dokumen demo', track: 'NON_BUSINESS', group: 'Dokumen', type: 'Q', unit: '%', target: 98, weight: 0.25, dataSource: 'Daftar kontrol demo', state: 'ACTIVE', demoOnly: true },
 		{ id: 'DEMO-CATALOG-O-003', code: 'DEMO-O-03', name: 'Penyelesaian transaksi demo', track: 'NON_BUSINESS', group: 'Transaksi', type: 'Q', unit: 'transaksi', target: 120, weight: 0.2, dataSource: 'Rekap transaksi demo', state: 'ACTIVE', demoOnly: true },
-		{ id: 'DEMO-CATALOG-O-004', code: 'DEMO-O-04', name: 'Kesiapan rekonsiliasi demo', track: 'NON_BUSINESS', group: 'Rekonsiliasi', type: 'L', unit: '%', target: 100, weight: 0.15, dataSource: 'Checklist rekonsiliasi demo', state: 'DRAFT', demoOnly: true }
+		{ id: 'DEMO-CATALOG-O-004', code: 'DEMO-O-04', name: 'Kesiapan rekonsiliasi demo', track: 'NON_BUSINESS', group: 'Rekonsiliasi', type: 'L', unit: '%', target: 100, weight: 0.15, dataSource: 'Checklist rekonsiliasi demo', state: 'DRAFT', demoOnly: true },
+		...workbookDraftCatalogItems
 	]);
 	let demoAssignmentMappings = $state<Record<StaffTrackKind, DemoAssignmentMapping>>({
 		BUSINESS: {
@@ -966,6 +1166,8 @@
 
 	const roleNames: Record<string, string> = {
 		ADMIN_KPI: 'Admin KPI',
+		ADMIN_MONITORING: 'Admin Monitoring KPI',
+		ADMIN_ADJUSTMENT: 'Admin Banding / Adjustment',
 		SDM: 'Admin KPI / SDM',
 		DIREKSI: 'Direksi',
 		KEPALA_DIVISI: 'Kepala Divisi',
@@ -989,8 +1191,8 @@
 		CONTRACT_FINAL: 'Kontrak difinalisasi',
 		CONTRACT_ITEM_UPDATED: 'Item kontrak diperbarui',
 		CONTRACT_ITEM_REVISED: 'Nilai KPI dikoreksi penilai',
-		BEHAVIOR_EVALUATION_UPDATED: 'Nilai perilaku diperbarui',
-		BEHAVIOR_EVALUATION_REVISED: 'Nilai perilaku dikoreksi penilai'
+		BEHAVIOR_EVALUATION_UPDATED: 'Nilai sikap diperbarui',
+		BEHAVIOR_EVALUATION_REVISED: 'Nilai sikap dikoreksi penilai'
 	};
 	const periodStatusNames: Record<PeriodStatus, string> = {
 		DRAFT: 'Draft',
@@ -1188,8 +1390,8 @@
 	const demoIdentityGroups: Omit<DemoIdentityGroup, 'identities'>[] = [
 		{
 			key: 'admin',
-			label: 'Administrasi',
-			description: 'Pengelolaan periode penilaian.',
+			label: 'Admin - SDM',
+			description: 'Pengelolaan KPI seluruh unit kerja.',
 			ids: ['DEMO-SDM-001']
 		},
 		{
@@ -1273,6 +1475,17 @@
 		return hasAccessRole('ADMIN_KPI') || hasAccessRole('SDM');
 	}
 
+	function canViewPerformanceSummary(): boolean {
+		const positionName = currentUser?.position_name.toLocaleLowerCase('id-ID') ?? '';
+		return hasAdminAccess()
+			|| hasAccessRole('ADMIN_MONITORING')
+			|| hasAccessRole('ADMIN_ADJUSTMENT')
+			|| currentUser?.group_jabatan?.trim().toLocaleUpperCase('id-ID') === 'PE'
+			|| hasAccessRole('DIREKSI')
+			|| hasAccessRole('DEWAN_KOMISARIS')
+			|| positionName.includes('dewan komisaris');
+	}
+
 	function roleListLabel(primaryRole: string, accessRoles?: string[]): string {
 		const resolvedRoles = accessRoles?.length ? accessRoles : [primaryRole];
 		return [...new Set(resolvedRoles)].map(roleName).join(' + ');
@@ -1283,11 +1496,12 @@
 	}
 
 	function canSelfAssignRole(): boolean {
-		return ['PEGAWAI', 'KEPALA_SUB_BIDANG', 'KEPALA_BIDANG'].some(hasAccessRole);
+		return Boolean(currentUser?.position_code)
+			|| ['PEGAWAI', 'KEPALA_SUB_BIDANG', 'KEPALA_BIDANG'].some(hasAccessRole);
 	}
 
 	function canReviewAssignedContracts(): boolean {
-		return ['KEPALA_SUB_BIDANG', 'KEPALA_BIDANG', 'KEPALA_CABANG'].some(hasAccessRole);
+		return ['DIREKSI', 'KEPALA_DIVISI', 'KEPALA_SUB_BIDANG', 'KEPALA_BIDANG', 'KEPALA_CABANG', 'KORWIL'].some(hasAccessRole);
 	}
 
 	function staffTrack(): StaffTrack {
@@ -1415,19 +1629,26 @@
 			.map((contract) => {
 				const cycle = cycles.find((item) => item.id === contract.cycle_id);
 				const measurementPeriod = cycleMeasurementDates(cycle ?? null);
+				const latestReview = contract.review_history?.at(-1);
 				return {
 					id: contract.id,
 					track: staffTrack() ?? 'NON_BUSINESS',
-					periodName: cycleMeasurementLabel(cycle ?? null) || cycle?.name || 'Periode tidak tersedia',
+					periodName: cycle?.name || cycleMeasurementLabel(cycle ?? null) || 'Periode tidak tersedia',
 					cadence: cycle ? periodCadenceLabel(cycleCadenceMonths(cycle)) : 'Periode',
+					positionName: contract.position_name ?? currentUser?.position_name ?? 'Jabatan tidak tersedia',
+					orgUnitName: contract.org_unit_name,
 					startsAt: measurementPeriod.startsAt || cycle?.starts_at || '',
 					endsAt: measurementPeriod.endsAt || cycle?.ends_at || '',
 					status: contract.status,
 					score: contract.score?.final_score ?? null,
+					grade: contract.score?.rating ?? null,
+					gradeLabel: contract.score?.rating_label ?? null,
 					reviewer: contract.review_workflow?.current_slot
 						? contract.review_workflow.reviewer_slots[contract.review_workflow.current_slot]?.name ?? null
 						: contract.review_history?.at(-1)?.reviewer_name ?? null,
-					finalDate: null,
+					finalDate: latestReview?.decision === 'FINAL' || contract.status === 'FINAL'
+						? latestReview?.created_at?.slice(0, 10) ?? null
+						: null,
 					submittedDate: contract.created_at?.slice(0, 10) ?? null,
 					note: contract.status === 'DRAFT'
 						? 'Penilaian tersimpan sebagai draf.'
@@ -1445,6 +1666,7 @@
 						actual: item.actual === null ? 'Belum diisi' : String(item.actual),
 						score: item.score,
 						unit: item.unit,
+						evidence: item.evidence.map((evidence) => [evidence.label, evidence.reference].filter(Boolean).join(': ')).join(', '),
 						note: item.note
 					}))
 				};
@@ -1456,9 +1678,160 @@
 		return visibleHistoryEntries().find((entry) => entry.id === selectedHistoryId) ?? null;
 	}
 
+	function historyStepFlow(entry: AssessmentHistoryEntry): HistoryStep[] {
+		const steps = ['Isi', 'Dinilai', 'Final', 'Rapor'];
+		const completedCount = {
+			DRAFT: 0,
+			SUBMITTED: 1,
+			REVISION: 0,
+			VERIFIED: 2,
+			FINAL: 4
+		}[entry.status];
+		const currentIndex = entry.status === 'REVISION' ? 0 : Math.min(completedCount, steps.length - 1);
+		const reviewerStep = entry.review_workflow?.current_slot === 'P2' ? 'Penilai 2 sedang memeriksa' : 'Penilai 1 sedang memeriksa';
+		const descriptions = {
+			DRAFT: ['Draf tersimpan', 'Menunggu pengajuan', 'Menunggu penilaian', 'Belum tersedia'],
+			SUBMITTED: ['Sudah diajukan', reviewerStep, 'Menunggu finalisasi', 'Belum tersedia'],
+			REVISION: ['Perlu diperbaiki', 'Dikembalikan penilai', 'Menunggu revisi', 'Belum tersedia'],
+			VERIFIED: ['Sudah diajukan', 'Review selesai', 'Menunggu finalisasi SDM', 'Belum tersedia'],
+			FINAL: ['Selesai', 'Disetujui', 'Difinalisasi', 'Rapor tersedia']
+		}[entry.status];
+
+		return steps.map((label, index) => {
+			const state: HistoryStepState = index < completedCount
+				? 'DONE'
+				: entry.status === 'REVISION' && index === 1
+					? 'RETURNED'
+					: index === currentIndex
+						? entry.status === 'REVISION' ? 'REVISION' : 'CURRENT'
+						: 'PENDING';
+
+			return { label, description: descriptions[index], state };
+		});
+	}
+
+	async function openHistoryDetail(contractId: string, mode: HistoryDetailMode): Promise<void> {
+		const requestNumber = ++historyDetailRequestNumber;
+		selectedHistoryId = contractId;
+		historyDetailMode = mode;
+		historyDetailContract = null;
+		historyDetailError = '';
+		historyDetailLoading = true;
+
+		try {
+			const response = await api<Envelope<PerformanceContract>>('/api/v1/contracts/' + encodeURIComponent(contractId));
+			if (requestNumber === historyDetailRequestNumber) {
+				historyDetailContract = response.data;
+			}
+		} catch (error) {
+			if (requestNumber === historyDetailRequestNumber) {
+				historyDetailError = error instanceof Error ? error.message : 'Detail penilaian belum dapat dimuat.';
+			}
+		} finally {
+			if (requestNumber === historyDetailRequestNumber) {
+				historyDetailLoading = false;
+			}
+		}
+	}
+
+	async function openHistoryFormInKpiSaya(contractId: string): Promise<void> {
+		if (!canViewStaffHistory()) return;
+
+		closeHistoryDetail();
+		staffWorkspaceTab = 'KPI';
+		setView('mine');
+		await openContract(contractId);
+	}
+
+	function exportHistoryReportPdf(): void {
+		const contract = historyDetailContract;
+		const entry = selectedHistory();
+		if (!contract || !entry) return;
+		const latestReview = contract.review_history?.filter((event) => event.decision === 'FINAL').at(-1) ?? contract.review_history?.at(-1);
+		const attitudePoints = behaviorCriteria.reduce((total, criterion) => total + (Number(savedBehaviorRating(criterion, contract.behavior_evaluation?.ratings)) || 0), 0);
+		const attitudeMaximum = behaviorCriteria.reduce((total, criterion) => total + Math.max(...criterion.rubrics.map((rubric) => rubric.score)), 0);
+		const weightedKpi = contract.score?.kpi_score === null || contract.score?.kpi_score === undefined ? null : contract.score.kpi_score * assessmentScoreWeights.kpi_percent / 100;
+		const weightedAttitude = contract.score?.behavior_score === null || contract.score?.behavior_score === undefined ? null : contract.score.behavior_score * assessmentScoreWeights.attitude_percent / 100;
+		const reportBlob = buildKpiReportPdf({
+			periodName: entry.periodName,
+			periodRange: `${formatDate(entry.startsAt)} s.d. ${formatDate(entry.endsAt)}`,
+			status: statusNames[contract.status],
+			employeeName: contract.employee_name ?? currentUser?.display_name ?? 'Pegawai',
+			employeeId: contract.subject_id,
+			positionName: contract.position_name ?? entry.positionName,
+			orgUnitName: contract.org_unit_name,
+			reviewerName: latestReview?.reviewer_name ?? entry.reviewer ?? 'Belum tersedia',
+			reviewerEmployeeId: latestReview?.reviewer_employee_id ?? '',
+			printedAt: formatDateTime(new Date().toISOString()),
+			finalizedAt: latestReview?.created_at ? formatDateTime(latestReview.created_at) : 'Belum tercatat',
+			positionVersion: contract.position_kpi_version ? `V${contract.position_kpi_version}` : '-',
+			formulaVersion: contract.score?.formula_version ?? '-',
+			finalScore: formatNumber(contract.score?.final_score ?? null, 2),
+			rating: contract.score?.rating ?? '-',
+			ratingLabel: contract.score?.rating_label ?? 'Predikat belum tersedia',
+			kpiScore: formatNumber(contract.score?.kpi_score ?? null, 2),
+			kpiWeight: String(assessmentScoreWeights.kpi_percent),
+			weightedKpi: formatNumber(weightedKpi, 2),
+			attitudeScore: formatNumber(contract.score?.behavior_score ?? null, 2),
+			attitudePoints: String(attitudePoints),
+			attitudeWeight: String(assessmentScoreWeights.attitude_percent),
+			weightedAttitude: formatNumber(weightedAttitude, 2),
+			attitudeMaximum: String(attitudeMaximum),
+			penaltyCount: contract.items.filter((item) => item.score_type === 'Z' && item.score === 0).length,
+			items: contract.items.map((item) => {
+				const achievement = reportAchievement(item);
+				return {
+					code: item.code,
+					name: item.name,
+					type: item.score_type,
+					weight: `${formatNumber(item.weight * 100, 2)}%`,
+					target: `${formatNumber(item.target, 2)} ${item.unit}`.trim(),
+					actual: item.actual === null ? 'Belum diisi' : `${formatNumber(item.actual, 2)} ${item.unit}`.trim(),
+					achievement: achievement === null ? '-' : `${formatNumber(achievement, 2)}%`,
+					score: formatNumber(item.score, 2),
+					contribution: formatNumber(item.score === null ? null : item.score * item.weight, 2),
+					status: reportItemStatus(item)
+				};
+			}),
+			attitudes: behaviorCriteria.map((criterion) => {
+				const rating = Number(savedBehaviorRating(criterion, contract.behavior_evaluation?.ratings));
+				const rubric = criterion.rubrics.find((item) => item.score === rating);
+				return {
+					name: criterion.name,
+					score: rubric ? `${rating}/5` : '-',
+					label: rubric?.label ?? 'Belum dinilai',
+					example: contract.behavior_evaluation?.examples?.[criterion.code] ?? ''
+				};
+			}),
+			reviewerNote: latestReview?.comment ?? '',
+			actionPlan: ''
+		});
+		const filename = `Rapor Kinerja - ${contract.employee_name ?? currentUser?.display_name ?? 'Pegawai'} - ${entry.periodName}`
+			.replace(/[\\/:*?"<>|]+/g, '-')
+			.replace(/\s+/g, ' ')
+			.trim();
+		const downloadUrl = URL.createObjectURL(reportBlob);
+		const downloadLink = document.createElement('a');
+		downloadLink.href = downloadUrl;
+		downloadLink.download = `${filename}.pdf`;
+		document.body.append(downloadLink);
+		downloadLink.click();
+		downloadLink.remove();
+		window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+	}
+
+	function closeHistoryDetail(): void {
+		historyDetailRequestNumber++;
+		historyDetailMode = null;
+		historyDetailContract = null;
+		historyDetailLoading = false;
+		historyDetailError = '';
+	}
+
 	function openHistory(): void {
 		const entries = visibleHistoryEntries();
 		selectedHistoryId = entries[0]?.id ?? '';
+		closeHistoryDetail();
 		setView('history');
 	}
 
@@ -1604,7 +1977,7 @@
 	}
 
 	function canViewMonitoring(): boolean {
-		return hasAdminAccess();
+		return hasAccessRole('ADMIN_MONITORING');
 	}
 
 	function visibleMonitoringRecords(): DemoMonitoringRecord[] {
@@ -1645,6 +2018,11 @@
 	}
 
 	function openMonitoring(): void {
+		if (!canViewMonitoring()) {
+			errorMessage = 'Akses Monitoring Penilaian belum diberikan melalui RBAC.';
+			return;
+		}
+
 		monitoringDrilldownFocus = null;
 		monitoringTrackFilter = 'ALL';
 		monitoringStatusFilter = 'ALL';
@@ -1653,6 +2031,11 @@
 	}
 
 	function openMonitoringDrilldown(periodId: string, status: MonitoringStatus, track: ReviewTrackFilter = 'ALL'): void {
+		if (!canViewMonitoring()) {
+			errorMessage = 'Akses Monitoring Penilaian belum diberikan melalui RBAC.';
+			return;
+		}
+
 		monitoringDrilldownFocus = { periodId, status, track };
 		adminPeriodFilter = periodId;
 		monitoringStatusFilter = status;
@@ -1833,8 +2216,14 @@
 		return demoCatalogItems.filter((item) => {
 			if (catalogTrackFilter !== 'ALL' && item.track !== catalogTrackFilter) return false;
 			if (catalogStateFilter !== 'ALL' && item.state !== catalogStateFilter) return false;
+			if (catalogPositionFilter !== 'ALL' && item.positionName !== catalogPositionFilter) return false;
 			return true;
 		});
+	}
+
+	function catalogPositionNames(): string[] {
+		return [...new Set(demoCatalogItems.flatMap((item) => item.positionName ? [item.positionName] : []))]
+			.sort((first, second) => first.localeCompare(second, 'id-ID'));
 	}
 
 	function catalogTrackLabel(track: StaffTrackKind): string {
@@ -1846,6 +2235,7 @@
 	}
 
 	function catalogTypeLabel(type: DemoCatalogItem['type']): string {
+		if (type === 'A') return 'Akumulasi';
 		if (type === 'Q') return 'Kuantitatif';
 		if (type === 'N') return 'Numerik durasi';
 		if (type === 'L') return 'Batas maksimum';
@@ -1854,6 +2244,7 @@
 
 	function openCatalog(): void {
 		setView('catalog');
+		catalogPositionFilter = 'ALL';
 	}
 
 	function resetCatalogForm(): void {
@@ -2050,6 +2441,73 @@
 		return hasAdminAccess();
 	}
 
+	function assessmentScoreWeightDraftTotal(): number {
+		return (Number(assessmentScoreWeightDraft.kpi_percent) || 0) + (Number(assessmentScoreWeightDraft.attitude_percent) || 0);
+	}
+
+	function assessmentScoreWeightSaveBlockedReason(): string | null {
+		const kpiPercent = Number(assessmentScoreWeightDraft.kpi_percent);
+		const attitudePercent = Number(assessmentScoreWeightDraft.attitude_percent);
+		if (!Number.isInteger(kpiPercent) || !Number.isInteger(attitudePercent)) {
+			return 'Bobot KPI dan sikap harus berupa bilangan bulat.';
+		}
+		if (kpiPercent < 0 || kpiPercent > 100 || attitudePercent < 0 || attitudePercent > 100) {
+			return 'Bobot harus berada pada rentang 0–100%.';
+		}
+		if (kpiPercent + attitudePercent !== 100) {
+			return 'Total bobot KPI dan sikap harus tepat 100%.';
+		}
+		return null;
+	}
+
+	async function loadAssessmentScoreWeights(): Promise<void> {
+		assessmentScoreWeightsLoading = true;
+		try {
+			const response = await api<Envelope<AssessmentScoreWeights>>('/api/v1/assessment-score-weights');
+			assessmentScoreWeights = response.data;
+			assessmentScoreWeightDraft = {
+				kpi_percent: String(response.data.kpi_percent),
+				attitude_percent: String(response.data.attitude_percent)
+			};
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Bobot penilaian belum dapat dimuat.';
+		} finally {
+			assessmentScoreWeightsLoading = false;
+		}
+	}
+
+	async function saveAssessmentScoreWeights(): Promise<void> {
+		const blockedReason = assessmentScoreWeightSaveBlockedReason();
+		if (blockedReason) {
+			errorMessage = blockedReason;
+			return;
+		}
+
+		assessmentScoreWeightsBusy = true;
+		errorMessage = '';
+		successMessage = '';
+		try {
+			const response = await api<Envelope<AssessmentScoreWeights>>('/api/v1/assessment-score-weights', {
+				method: 'PUT',
+				body: JSON.stringify({
+					kpi_percent: Number(assessmentScoreWeightDraft.kpi_percent),
+					attitude_percent: Number(assessmentScoreWeightDraft.attitude_percent)
+				})
+			});
+			assessmentScoreWeights = response.data;
+			assessmentScoreWeightDraft = {
+				kpi_percent: String(response.data.kpi_percent),
+				attitude_percent: String(response.data.attitude_percent)
+			};
+			successMessage = 'Bobot penilaian tersimpan. Perhitungan nilai akhir memakai komposisi baru.';
+			await refreshWorkspace();
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Bobot penilaian belum dapat disimpan.';
+		} finally {
+			assessmentScoreWeightsBusy = false;
+		}
+	}
+
 	function openAssignmentMapping(): void {
 		setView('positionKpis');
 		void loadPositionKpiSettings();
@@ -2064,9 +2522,16 @@
 		return position.versions.find((version) => version.id === position.active_version_id) ?? null;
 	}
 
+	function latestPositionKpiVersion(position: PositionKpiSetting | null): PositionKpiVersion | null {
+		return position?.versions.reduce<PositionKpiVersion | null>(
+			(latest, version) => !latest || version.version > latest.version ? version : latest,
+			null
+		) ?? null;
+	}
+
 	function seedPositionKpiDraft(position: PositionKpiSetting | null): void {
-		const activeVersion = activePositionKpiVersion(position);
-		positionKpiDraftItems = (activeVersion?.items ?? []).map((item) => ({
+		const editableVersion = activePositionKpiVersion(position) ?? latestPositionKpiVersion(position);
+		positionKpiDraftItems = (editableVersion?.items ?? []).map((item) => ({
 			...item,
 			client_id: item.definition_id
 		}));
@@ -2078,11 +2543,15 @@
 		try {
 			const response = await api<Envelope<PositionKpiSetting[]>>('/api/v1/position-kpi-settings');
 			positionKpiSettings = response.data;
-			const selected = response.data.find((position) => position.id === selectedPositionKpiId)
-				?? response.data.find((position) => position.access_role === 'PEGAWAI')
-				?? response.data[0]
+			positionKpiPage = 1;
+			const filteredPositions = filteredPositionKpiSettings();
+			const selected = filteredPositions.find((position) => position.id === selectedPositionKpiId)
+				?? filteredPositions.find((position) => position.access_role === 'PEGAWAI')
+				?? filteredPositions[0]
 				?? null;
 			selectedPositionKpiId = selected?.id ?? '';
+			const selectedIndex = filteredPositions.findIndex((position) => position.id === selectedPositionKpiId);
+			positionKpiPage = selectedIndex < 0 ? 1 : Math.floor(selectedIndex / positionKpiPageSize) + 1;
 			seedPositionKpiDraft(selected);
 		} catch (error) {
 			errorMessage = error instanceof Error ? error.message : 'Paket KPI jabatan belum dapat dimuat.';
@@ -2095,6 +2564,304 @@
 		selectedPositionKpiId = positionId;
 		seedPositionKpiDraft(selectedPositionKpiSetting());
 		positionKpiDraftItems = [...positionKpiDraftItems];
+	}
+
+	function positionKpiHasPackage(position: PositionKpiSetting): boolean {
+		return activePositionKpiVersion(position) !== null || latestPositionKpiVersion(position) !== null;
+	}
+
+	function positionKpiGroupOptions(): string[] {
+		return [...new Set(positionKpiSettings.map((position) => position.group_name).filter(Boolean))]
+			.sort((first, second) => first.localeCompare(second, 'id'));
+	}
+
+	function positionKpiAccessRoleOptions(): string[] {
+		return [...new Set(positionKpiSettings.map((position) => position.access_role).filter(Boolean))]
+			.sort((first, second) => first.localeCompare(second, 'id'));
+	}
+
+	function filteredPositionKpiSettings(): PositionKpiSetting[] {
+		const search = positionKpiSearch.trim().toLocaleLowerCase('id');
+
+		return positionKpiSettings.filter((position) => {
+			const matchesSearch = !search || [position.name, position.simpeg_code ?? '', position.group_name, position.access_role]
+				.some((value) => value.toLocaleLowerCase('id').includes(search));
+			const matchesGroup = positionKpiGroupFilter === 'ALL' || position.group_name === positionKpiGroupFilter;
+			const matchesAccessRole = positionKpiAccessRoleFilter === 'ALL' || position.access_role === positionKpiAccessRoleFilter;
+			const hasPackage = positionKpiHasPackage(position);
+			const matchesPackage = positionKpiPackageFilter === 'ALL'
+				|| (positionKpiPackageFilter === 'CONFIGURED' && hasPackage)
+				|| (positionKpiPackageFilter === 'UNCONFIGURED' && !hasPackage);
+
+			return matchesSearch && matchesGroup && matchesAccessRole && matchesPackage;
+		});
+	}
+
+	function positionKpiPageCount(): number {
+		return Math.max(1, Math.ceil(filteredPositionKpiSettings().length / positionKpiPageSize));
+	}
+
+	function visiblePositionKpiSettings(): PositionKpiSetting[] {
+		const start = (positionKpiPage - 1) * positionKpiPageSize;
+		return filteredPositionKpiSettings().slice(start, start + positionKpiPageSize);
+	}
+
+	function positionKpiPageStart(): number {
+		return filteredPositionKpiSettings().length === 0 ? 0 : (positionKpiPage - 1) * positionKpiPageSize + 1;
+	}
+
+	function positionKpiPageEnd(): number {
+		return Math.min(positionKpiPage * positionKpiPageSize, filteredPositionKpiSettings().length);
+	}
+
+	function updatePositionKpiListFilters(): void {
+		positionKpiPage = 1;
+		const firstPosition = filteredPositionKpiSettings()[0];
+		if (!firstPosition) {
+			selectedPositionKpiId = '';
+			positionKpiDraftItems = [];
+			return;
+		}
+		selectPositionKpiSetting(firstPosition.id);
+	}
+
+	function clearPositionKpiListFilters(): void {
+		positionKpiSearch = '';
+		positionKpiGroupFilter = 'ALL';
+		positionKpiAccessRoleFilter = 'ALL';
+		positionKpiPackageFilter = 'ALL';
+		updatePositionKpiListFilters();
+	}
+
+	function changePositionKpiPage(nextPage: number): void {
+		positionKpiPage = Math.min(positionKpiPageCount(), Math.max(1, nextPage));
+		const firstPosition = visiblePositionKpiSettings()[0];
+		if (firstPosition) {
+			selectPositionKpiSetting(firstPosition.id);
+		}
+	}
+
+	function positionKpiExportVersion(position: PositionKpiSetting | null): PositionKpiVersion | null {
+		return activePositionKpiVersion(position) ?? latestPositionKpiVersion(position);
+	}
+
+	function positionKpiFilenamePart(value: string): string {
+		return value.toLocaleLowerCase('id').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+			.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'jabatan';
+	}
+
+	function downloadPositionKpiTemplate(): void {
+		const headers = [
+			'Kode SIMPEG Jabatan',
+			'Nama Jabatan',
+			'Kode Indikator',
+			'Nama Indikator',
+			'Jenis Pengukuran (A/Q/L/Z)',
+			'Target',
+			'Satuan',
+			'Bobot (%)',
+			'Keterangan Indikator',
+			'Sumber Data',
+			'Catatan Penerapan'
+		];
+		const positionsWithoutIndicators = positionKpiSettings
+			.filter((position) => (positionKpiExportVersion(position)?.items.length ?? 0) === 0)
+			.sort((first, second) => first.name.localeCompare(second.name, 'id'));
+		const templateRows: Array<Array<string | number | null>> = positionsWithoutIndicators.map((position) => [
+			position.simpeg_code ?? '', position.name, '', '', '', null, '', null, '', '', ''
+		]);
+		while (templateRows.length < positionsWithoutIndicators.length + 20) {
+			templateRows.push(Array.from({ length: headers.length }, () => null));
+		}
+
+		const inputStartRow = 5;
+		const inputEndRow = inputStartRow + templateRows.length - 1;
+		const templateSheet: PositionKpiWorkbookSheet = {
+			name: 'Template KPI',
+			rows: [
+				['TEMPLATE INDIKATOR KPI JABATAN'],
+				['Isi satu baris untuk setiap indikator. Baris awal menampilkan jabatan yang belum memiliki indikator saat file ini diunduh.'],
+				[],
+				headers,
+				...templateRows
+			],
+			headerRow: 4,
+			freezeRows: 4,
+			filterRange: `A4:K${inputEndRow}`,
+			columnWidths: [22, 34, 20, 38, 27, 14, 16, 14, 54, 40, 44],
+			merges: ['A1:K1', 'A2:K2'],
+			validations: [
+				{
+					sqref: `E${inputStartRow}:E${inputEndRow}`,
+					type: 'list',
+					formula1: '"A,Q,L,Z"',
+					promptTitle: 'Jenis pengukuran',
+					prompt: 'Pilih A, Q, L, atau Z sesuai petunjuk pada tab Panduan.',
+					errorTitle: 'Jenis tidak dikenal',
+					error: 'Pilih salah satu kode A, Q, L, atau Z.'
+				},
+				{
+					sqref: `F${inputStartRow}:F${inputEndRow}`,
+					type: 'custom',
+					formula1: `=OR(F${inputStartRow}="",IF($E${inputStartRow}="A",F${inputStartRow}>0,IF(OR($E${inputStartRow}="Q",$E${inputStartRow}="L"),AND(F${inputStartRow}>0,F${inputStartRow}<=100),IF($E${inputStartRow}="Z",F${inputStartRow}=0,TRUE))))`,
+					promptTitle: 'Target',
+					prompt: 'A harus lebih dari 0; Q dan L lebih dari 0 sampai 100; Z harus 0.',
+					errorTitle: 'Target tidak sesuai',
+					error: 'Sesuaikan nilai target dengan jenis pengukurannya pada tab Panduan.'
+				},
+				{
+					sqref: `H${inputStartRow}:H${inputEndRow}`,
+					type: 'decimal',
+					operator: 'between',
+					formula1: '0.01',
+					formula2: '100',
+					promptTitle: 'Bobot indikator',
+					prompt: 'Bobot harus positif. Jumlah bobot per jabatan wajib tepat 100%.',
+					errorTitle: 'Bobot tidak valid',
+					error: 'Isi bobot angka yang lebih besar dari 0.'
+				}
+			],
+			styledCells: {
+				A1: 1,
+				A2: 2,
+				...Object.fromEntries(headers.map((_, index) => [`${String.fromCharCode(65 + index)}4`, 3])),
+				...Object.fromEntries(templateRows.flatMap((_, rowIndex) => headers.map((__, columnIndex) => [
+					`${String.fromCharCode(65 + columnIndex)}${inputStartRow + rowIndex}`,
+					columnIndex < 2 && positionsWithoutIndicators[rowIndex] ? 6 : 4
+				])))
+			},
+			rowHeights: {
+				1: 32,
+				2: 40,
+				...Object.fromEntries(templateRows.map((_, rowIndex) => [inputStartRow + rowIndex, 38]))
+			}
+		};
+
+		const tutorialSteps = [
+			['1', 'Buka tab “Ref jabatan”.', 'Daftar ini memuat jabatan dari master SIMPEG yang belum mempunyai indikator pada saat file diunduh. Gunakan kode dan nama persis seperti yang tercantum.'],
+			['2', 'Mulai di tab “Template KPI”.', 'Satu baris mewakili satu indikator. Baris awal yang kolom kode SIMPEG dan nama jabatannya sudah terisi disiapkan untuk jabatan tanpa indikator.'],
+			['3', 'Isi identitas jabatan.', 'Untuk indikator kedua dan seterusnya, salin kode SIMPEG dan nama jabatan ke baris baru. Jangan menggabungkan beberapa indikator dalam satu baris.'],
+			['4', 'Tulis kode indikator yang unik.', 'Kode harus unik dalam satu jabatan, misalnya TI-OPS-01, TI-OPS-02. Gunakan kode yang sama ketika mengoreksi atau membahas indikator tersebut.'],
+			['5', 'Isi nama dan keterangan indikator.', 'Nama menjelaskan hal yang diukur. Keterangan menyebut definisi atau cara menghitungnya dengan jelas dan bisa dinilai. Keduanya wajib diisi di aplikasi.'],
+			['6', 'Pilih jenis pengukuran.', 'A = makin tinggi makin baik; target harus lebih dari 0. Q = kualitas; target lebih dari 0 dan paling tinggi 100. L = makin rendah makin baik; target lebih dari 0 dan paling tinggi 100. Z = indikator penalti tanpa target; isi target 0.'],
+			['7', 'Tetapkan target dan satuan.', 'Pastikan satuan target sama dengan satuan realisasi. Contoh: target 99,5 dengan satuan %, target 5 dengan satuan menit, atau target 10 dengan satuan dokumen.'],
+			['8', 'Tentukan bobot tiap indikator.', 'Bobot setiap indikator harus lebih dari 0. Jumlah bobot semua indikator untuk satu jabatan harus tepat 100%. Jangan menghitung jabatan lain dalam jumlah ini.'],
+			['9', 'Jelaskan sumber data.', 'Isi tempat atau dokumen untuk mengambil realisasi, misalnya laporan bulanan, sistem transaksi, rekap layanan, atau berita acara.'],
+			['10', 'Isi catatan penerapan bila diperlukan.', 'Jelaskan periode pengukuran, pengecualian, batas nilai, atau aturan lain yang dibutuhkan agar indikator diterapkan dengan cara yang sama.'],
+			['11', 'Periksa ulang sebelum diserahkan.', 'Pastikan kode dan nama jabatan benar, seluruh kolom wajib tidak kosong, target sesuai jenis, kode tidak berulang, dan total bobot per jabatan 100%.'],
+			['12', 'Masukkan data ke aplikasi Tera.', 'Template ini belum diimpor melalui unggah file. Buka menu Indikator KPI Jabatan, pilih jabatan, lalu isi indikator pada formulir. Simpan paket V1 untuk jabatan yang belum punya paket, atau simpan versi baru bila melakukan perubahan.'],
+			['13', 'Gunakan referensi sebagai daftar kerja.', 'Setelah paket indikator berhasil disimpan di Tera, unduh ulang template. Jabatan tersebut tidak lagi tampil pada daftar “Ref jabatan” bila sudah memiliki indikator.']
+		];
+		const tutorialRows: Array<Array<string | number | null>> = [
+			['PANDUAN LENGKAP PENGISIAN INDIKATOR KPI'],
+			['Ikuti langkah berikut untuk menyiapkan indikator setiap jabatan dan memasukkannya ke aplikasi Tera.'],
+			[],
+			['No.', 'Langkah', 'Petunjuk lengkap']
+		];
+		tutorialSteps.forEach((step) => tutorialRows.push(step));
+		tutorialRows.push(['CONTOH PENGISIAN'], ['Kode SIMPEG dan nama jabatan diulang untuk setiap indikator. Contoh indikator Q: target 99,5 dengan satuan %. Sesuaikan contoh dengan tugas dan data resmi jabatan terkait.']);
+		const tutorialSheet: PositionKpiWorkbookSheet = {
+			name: 'Panduan',
+			rows: tutorialRows,
+			freezeRows: 4,
+			columnWidths: [10, 34, 118],
+			merges: ['A1:C1', 'A2:C2', 'A18:C18', 'A19:C19'],
+			styledCells: {
+				A1: 1,
+				A2: 2,
+				A4: 3,
+				B4: 3,
+				C4: 3,
+				A18: 1,
+				A19: 2,
+				...Object.fromEntries(tutorialSteps.flatMap((_, rowIndex) => ['A', 'B', 'C'].map((column) => [
+					`${column}${rowIndex + 5}`,
+					5
+				])))
+			},
+			rowHeights: {
+				1: 32,
+				2: 36,
+				...Object.fromEntries(tutorialSteps.map((_, index) => [index + 5, 62])),
+				18: 28,
+				19: 42
+			}
+		};
+
+		const referenceRows: Array<Array<string | number | null>> = [
+			['DAFTAR JABATAN YANG BELUM MEMILIKI INDIKATOR'],
+			[`Referensi diambil dari daftar jabatan yang termuat di Tera saat file diunduh (${positionsWithoutIndicators.length} jabatan).`],
+			[],
+			['Kode SIMPEG Jabatan', 'Nama Jabatan', 'Kelompok Jabatan', 'Peran Akses', 'Status saat diunduh'],
+			...(positionsWithoutIndicators.length > 0
+				? positionsWithoutIndicators.map((position) => [position.simpeg_code ?? '', position.name, position.group_name, position.access_role, 'Belum ada indikator'])
+				: [['', 'Semua jabatan yang termuat sudah memiliki indikator.', '', '', '']])
+		];
+		const referenceSheet: PositionKpiWorkbookSheet = {
+			name: 'Ref jabatan',
+			rows: referenceRows,
+			freezeRows: 4,
+			filterRange: `A4:E${referenceRows.length}`,
+			columnWidths: [24, 52, 34, 24, 26],
+			merges: ['A1:E1', 'A2:E2'],
+			styledCells: {
+				A1: 1,
+				A2: 2,
+				...Object.fromEntries(['A4', 'B4', 'C4', 'D4', 'E4'].map((cell) => [cell, 3])),
+				...Object.fromEntries(positionsWithoutIndicators.flatMap((_, rowIndex) => ['A', 'B', 'C', 'D', 'E'].map((column) => [
+					`${column}${rowIndex + 5}`,
+					5
+				])))
+			},
+			rowHeights: { 1: 32, 2: 38 }
+		};
+
+		downloadWorkbook('panduan-template-indikator-kpi-jabatan.xlsx', buildPositionKpiWorkbook([
+			tutorialSheet,
+			templateSheet,
+			referenceSheet
+		]));
+	}
+
+	function exportPositionKpiIndicators(): void {
+		const position = selectedPositionKpiSetting();
+		const version = positionKpiExportVersion(position);
+		if (!position || !version || version.items.length === 0) return;
+
+		const headers = ['Kode Indikator', 'Nama Indikator', 'Jenis Pengukuran', 'Keterangan Indikator', 'Target', 'Satuan', 'Bobot (%)', 'Sumber Data', 'Catatan Penerapan'];
+		const rows: Array<Array<string | number | null>> = [
+			[`INDIKATOR KPI · ${position.name}`],
+			[`Kode SIMPEG: ${position.simpeg_code ?? '—'} | Kelompok: ${position.group_name} | Versi: V${version.version} | Status: ${version.status}`],
+			[],
+			headers,
+			...version.items.map((item) => [
+				item.code,
+				item.name,
+				item.score_type,
+				item.definition,
+				item.target,
+				item.unit,
+				item.weight_percent,
+				item.source_note,
+				item.application_note
+			])
+		];
+		const sheet: PositionKpiWorkbookSheet = {
+			name: 'Indikator',
+			rows,
+			freezeRows: 4,
+			filterRange: `A4:I${rows.length}`,
+			columnWidths: [22, 42, 24, 58, 14, 18, 15, 40, 44],
+			merges: ['A1:I1', 'A2:I2'],
+			styledCells: {
+				A1: 1,
+				A2: 2,
+				...Object.fromEntries(headers.map((_, index) => [`${String.fromCharCode(65 + index)}4`, 3]))
+			},
+			rowHeights: { 1: 32, 2: 36 }
+		};
+		const filename = `indikator-kpi-${positionKpiFilenamePart(position.name)}-v${version.version}.xlsx`;
+		downloadWorkbook(filename, buildPositionKpiWorkbook([sheet]));
 	}
 
 	function addPositionKpiDraftItem(): void {
@@ -2119,7 +2886,7 @@
 
 	function updatePositionKpiDraftItem(
 		clientId: string,
-		field: 'code' | 'name' | 'score_type' | 'definition' | 'unit' | 'target' | 'weight_percent' | 'source_note',
+		field: 'code' | 'name' | 'score_type' | 'definition' | 'unit' | 'target' | 'weight_percent' | 'source_note' | 'application_note',
 		value: string,
 	): void {
 		positionKpiDraftItems = positionKpiDraftItems.map((item) => {
@@ -2523,7 +3290,7 @@
 			selectedContract &&
 			isBranchSelfAssessment() &&
 			behaviorRatingsCompletedCount() === behaviorCriteria.length &&
-			behaviorDraftDirty() &&
+			(behaviorDraftDirty() || attitudeExamplesDraftDirty()) &&
 			!(await saveBehaviorEvaluation())
 		) {
 			staffWorkspaceTab = 'BEHAVIOR';
@@ -2540,6 +3307,50 @@
 			};
 			void recordMenuAccess(menuKeys[tab], menuKeys[previousTab]);
 		}
+	}
+
+	async function handleStaffWorkspaceTabKeydown(event: KeyboardEvent, currentTab: StaffWorkspaceTab): Promise<void> {
+		const currentIndex = staffWorkspaceTabs.indexOf(currentTab);
+		let nextTab: StaffWorkspaceTab | undefined;
+
+		if (event.key === 'ArrowRight') {
+			nextTab = staffWorkspaceTabs[(currentIndex + 1) % staffWorkspaceTabs.length];
+		} else if (event.key === 'ArrowLeft') {
+			nextTab = staffWorkspaceTabs[(currentIndex - 1 + staffWorkspaceTabs.length) % staffWorkspaceTabs.length];
+		} else if (event.key === 'Home') {
+			nextTab = staffWorkspaceTabs[0];
+		} else if (event.key === 'End') {
+			nextTab = staffWorkspaceTabs[staffWorkspaceTabs.length - 1];
+		} else {
+			return;
+		}
+
+		event.preventDefault();
+		await selectStaffWorkspaceTab(nextTab);
+		document.getElementById(`staff-tab-${staffWorkspaceTab.toLowerCase()}`)?.focus();
+	}
+
+	function handleReviewTabKeydown(event: KeyboardEvent, currentIndex: number, tabCount: number): void {
+		let nextIndex: number | undefined;
+		if (event.key === 'ArrowRight') {
+			nextIndex = (currentIndex + 1) % tabCount;
+		} else if (event.key === 'ArrowLeft') {
+			nextIndex = (currentIndex - 1 + tabCount) % tabCount;
+		} else if (event.key === 'Home') {
+			nextIndex = 0;
+		} else if (event.key === 'End') {
+			nextIndex = tabCount - 1;
+		} else {
+			return;
+		}
+
+		event.preventDefault();
+		const currentTarget = event.currentTarget;
+		if (!(currentTarget instanceof HTMLElement)) return;
+		const tabs = currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+		const nextTab = tabs?.[nextIndex];
+		nextTab?.focus();
+		nextTab?.click();
 	}
 
 	function historyTrackLabel(track: StaffTrackKind): string {
@@ -2626,11 +3437,28 @@
 		if (field === 'actual') {
 			return edit ? draftText(edit.actual) : item.actual === null ? '' : String(item.actual);
 		}
-		return edit?.evidence ?? item.evidence[0]?.reference ?? '';
+		return edit?.evidence ?? item.evidence?.[0]?.reference ?? '';
 	}
 
 	function draftText(value: NumericDraft): string {
 		return value === null || value === undefined ? '' : String(value);
+	}
+
+	function isValidBehaviorRating(criterion: BehaviorCriterion, value: NumericDraft): boolean {
+		const rating = Number(value);
+		return criterion.rubrics.some((rubric) => rubric.score === rating);
+	}
+
+	function savedBehaviorRating(criterion: BehaviorCriterion, ratings: Record<string, unknown> | undefined): unknown {
+		return ratings?.[criterion.code]
+			?? (criterion.legacy_key ? ratings?.[criterion.legacy_key] : undefined);
+	}
+
+	function isBehaviorEvaluationComplete(evaluation: BehaviorEvaluation): boolean {
+		return behaviorCriteria.length > 0 && behaviorCriteria.every((criterion) => {
+			const rating = Number(savedBehaviorRating(criterion, evaluation?.ratings));
+			return criterion.rubrics.some((rubric) => rubric.score === rating);
+		});
 	}
 
 	function assessmentMissingCounts(contract: PerformanceContract): { actual: number; evidence: number; unsaved: number; behavior: number } {
@@ -2642,25 +3470,25 @@
 			if (!assessmentFieldValue(item, 'evidence').trim()) evidence += 1;
 			if (itemDirty(item)) unsaved += 1;
 		}
-		const behavior = behaviorCriteria.filter((criterion) => !behaviorDraft[criterion.key]).length;
+		const behavior = behaviorCriteria.filter((criterion) => !isValidBehaviorRating(criterion, behaviorDraft[criterion.code])).length;
 		return { actual, evidence, unsaved, behavior };
 	}
 
 	function behaviorScorePreview(): number | null {
-		const ratings = behaviorCriteria.map(({ key }) => {
-			const rating = Number(behaviorDraft[key]);
-			return Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : 0;
-		});
-		if (ratings.length === 0) return null;
-		if (ratings.every((rating) => rating === 0)) return null;
-		return Number(((ratings.reduce((total, rating) => total + rating, 0) / 25) * 100).toFixed(2));
+		const maximum = behaviorCriteria.reduce(
+			(total, criterion) => total + Math.max(0, ...criterion.rubrics.map((rubric) => rubric.score)),
+			0
+		);
+		const total = behaviorCriteria.reduce((sum, criterion) => {
+			const rating = behaviorDraft[criterion.code];
+			return sum + (isValidBehaviorRating(criterion, rating) ? Number(rating) : 0);
+		}, 0);
+		if (maximum === 0 || total === 0) return null;
+		return Number(((total / maximum) * 100).toFixed(2));
 	}
 
 	function behaviorRatingsCompletedCount(): number {
-		return behaviorCriteria.filter(({ key }) => {
-			const rating = Number(behaviorDraft[key]);
-			return Number.isInteger(rating) && rating >= 1 && rating <= 5;
-		}).length;
+		return behaviorCriteria.filter((criterion) => isValidBehaviorRating(criterion, behaviorDraft[criterion.code])).length;
 	}
 
 	function calculateItemScore(type: string, target: number, actual: number): number | null {
@@ -2756,7 +3584,7 @@
 		const edit = edits[item.id];
 		return Boolean(edit && (
 			draftText(edit.actual).trim() !== (item.actual === null ? '' : String(item.actual)) ||
-			edit.evidence !== (item.evidence[0]?.reference ?? '')
+			edit.evidence !== (item.evidence?.[0]?.reference ?? '')
 		));
 	}
 
@@ -2770,7 +3598,7 @@
 				: `${preview.pendingItems} KPI belum lengkap. Skor muncul setelah realisasi diisi.`;
 		}
 		if (preview.validWeight < 0.7) return 'Bobot data valid kurang dari 70%.';
-		return 'Nilai akhir memakai bobot KPI 80% dan perilaku 20%.';
+		return `Nilai akhir memakai bobot KPI ${assessmentScoreWeights.kpi_percent}% dan sikap ${assessmentScoreWeights.attitude_percent}%.`;
 	}
 
 	function summaryBehaviorScore(contract: PerformanceContract | null = selectedContract): number | null {
@@ -2792,7 +3620,10 @@
 		if (!kpiPreview?.weightsValid || (kpiPreview.pendingItems === 0 && kpiPreview.validWeight < 0.7)) return null;
 		const hasBehaviorInput = behaviorRatingsCompletedCount() > 0;
 		if (kpiPreview.score === null && !hasBehaviorInput) return null;
-		return Number(((kpiPreview.score ?? 0) * 0.8 + (behaviorScore ?? 0) * 0.2).toFixed(2));
+		return Number((
+			(kpiPreview.score ?? 0) * (assessmentScoreWeights.kpi_percent / 100)
+			+ (behaviorScore ?? 0) * (assessmentScoreWeights.attitude_percent / 100)
+		).toFixed(2));
 	}
 
 	function scoreContribution(score: number | null, weight: number): number | null {
@@ -2803,8 +3634,8 @@
 		const cycle = cycles.find((entry) => entry.id === selectedContract?.cycle_id) ?? activeMonthlyCycle();
 		const measurementRange = cycleMeasurementRange(cycle);
 		if (assessmentStep === 1) return `Isi realisasi total untuk periode data ${measurementRange || 'sebelum siklus penilaian'}, lalu cantumkan referensi bukti untuk setiap KPI.`;
-		if (assessmentStep === 2) return 'Beri nilai pada lima indikator perilaku yang sama untuk semua jabatan. Nilai 3 berarti memenuhi standar.';
-		return 'Periksa capaian, nilai perilaku, dan urutan penilai sebelum mengirim.';
+		if (assessmentStep === 2) return `Beri nilai pada ${behaviorCriteria.length} indikator sikap yang sama untuk semua jabatan. Nilai 3 berarti memenuhi standar.`;
+		return 'Periksa capaian, nilai sikap, dan urutan penilai sebelum mengirim.';
 	}
 
 	function reviewerSlotStatus(contract: Pick<PerformanceContract, 'status' | 'review_workflow' | 'review_history'>, slot: 'P1' | 'P2'): string {
@@ -2840,8 +3671,8 @@
 		const counts = assessmentMissingCounts(contract);
 		if (assessmentStep === 1 && counts.actual > 0) return `${counts.actual} KPI belum memiliki realisasi.`;
 		if (assessmentStep === 1 && counts.evidence > 0) return `${counts.evidence} KPI belum memiliki referensi bukti.`;
-		if (assessmentStep === 1 && counts.unsaved > 0) return 'Simpan perubahan KPI sebelum lanjut.';
-		if (assessmentStep === 2 && counts.behavior > 0) return `${counts.behavior} indikator perilaku belum dinilai.`;
+		if (assessmentStep === 1 && counts.unsaved > 0) return 'Tunggu sampai perubahan KPI tersimpan otomatis sebelum lanjut.';
+		if (assessmentStep === 2 && counts.behavior > 0) return `${counts.behavior} indikator sikap belum dinilai.`;
 		return null;
 	}
 
@@ -2849,8 +3680,8 @@
 		const counts = assessmentMissingCounts(contract);
 		if (counts.actual > 0) return `${counts.actual} indikator belum memiliki realisasi.`;
 		if (counts.evidence > 0) return `${counts.evidence} indikator belum memiliki bukti.`;
-		if (counts.unsaved > 0) return 'Simpan perubahan indikator sebelum mengajukan.';
-		if (counts.behavior > 0) return `${counts.behavior} indikator perilaku belum dinilai.`;
+		if (counts.unsaved > 0) return 'Tunggu sampai seluruh perubahan indikator tersimpan otomatis sebelum mengajukan.';
+		if (counts.behavior > 0) return `${counts.behavior} indikator sikap belum dinilai.`;
 		return submitBlockedReason(contract);
 	}
 
@@ -2901,8 +3732,8 @@
 		if (contract.items.some((item) => !['VALID', 'NOT_APPLICABLE'].includes(item.state))) {
 			return 'Lengkapi target, realisasi, dan bukti setiap indikator sebelum pengajuan.';
 		}
-		if (!contract.behavior_evaluation || Object.keys(contract.behavior_evaluation.ratings ?? {}).length !== 5) {
-			return 'Nilai lima indikator perilaku sebelum pengajuan.';
+		if (!isBehaviorEvaluationComplete(contract.behavior_evaluation)) {
+			return `Nilai semua ${behaviorCriteria.length} indikator sikap sebelum pengajuan.`;
 		}
 		return null;
 	}
@@ -2920,6 +3751,20 @@
 			minimumFractionDigits: 0,
 			maximumFractionDigits: digits
 		}).format(value);
+	}
+
+	function reportAchievement(item: ContractItem): number | null {
+		if (item.score_type === 'Z' || item.actual === null || item.target <= 0) return null;
+		return (item.actual / item.target) * 100;
+	}
+
+	function reportItemStatus(item: ContractItem): string {
+		if (item.state === 'NOT_APPLICABLE') return 'Tidak berlaku';
+		if (item.state !== 'VALID' || item.actual === null) return 'Belum lengkap';
+		if (item.score_type === 'Z') return item.score === 100 ? 'Tercapai' : 'Penalti (0)';
+
+		const achieved = item.score_type === 'L' ? item.actual <= item.target : item.actual >= item.target;
+		return achieved ? 'Tercapai' : 'Di bawah target';
 	}
 
 	function formatDate(value: string): string {
@@ -2989,8 +3834,10 @@
 		const afterRatings = after.ratings as Record<string, unknown> | undefined;
 		if (beforeRatings && afterRatings) {
 			for (const criterion of behaviorCriteria) {
-				if (beforeRatings[criterion.key] !== afterRatings[criterion.key]) {
-					changes.push(`${criterion.label} ${String(beforeRatings[criterion.key] ?? '—')} → ${String(afterRatings[criterion.key] ?? '—')}`);
+				const beforeRating = savedBehaviorRating(criterion, beforeRatings);
+				const afterRating = savedBehaviorRating(criterion, afterRatings);
+				if (beforeRating !== afterRating) {
+					changes.push(`${criterion.name} ${String(beforeRating ?? '—')} → ${String(afterRating ?? '—')}`);
 				}
 			}
 		}
@@ -3005,6 +3852,25 @@
 			.map((part) => part[0] ?? '')
 			.join('')
 			.toLocaleUpperCase('id-ID');
+	}
+
+	async function refreshProfile(): Promise<void> {
+		profileLoading = true;
+		profileError = '';
+		try {
+			const response = await api<Envelope<CurrentUser>>('/api/v1/profile');
+			profileUser = response.data;
+			currentUser = response.data;
+		} catch (error) {
+			profileError = error instanceof Error ? error.message : 'Profil belum dapat dimuat.';
+		} finally {
+			profileLoading = false;
+		}
+	}
+
+	async function openProfile(): Promise<void> {
+		setView('profile');
+		await refreshProfile();
 	}
 
 	async function initialize(): Promise<void> {
@@ -3026,8 +3892,18 @@
 
 	async function refreshWorkspace(): Promise<void> {
 		if (!currentUser) return;
-		const cyclesResponse = await api<Envelope<Cycle[]>>('/api/v1/cycles');
+		const [cyclesResponse, behaviorCriteriaResponse, assessmentScoreWeightsResponse] = await Promise.all([
+			api<Envelope<Cycle[]>>('/api/v1/cycles'),
+			api<Envelope<BehaviorCriterion[]>>('/api/v1/attitude-criteria'),
+			api<Envelope<AssessmentScoreWeights>>('/api/v1/assessment-score-weights')
+		]);
 		cycles = cyclesResponse.data;
+		behaviorCriteria = behaviorCriteriaResponse.data;
+		assessmentScoreWeights = assessmentScoreWeightsResponse.data;
+		assessmentScoreWeightDraft = {
+			kpi_percent: String(assessmentScoreWeightsResponse.data.kpi_percent),
+			attitude_percent: String(assessmentScoreWeightsResponse.data.attitude_percent)
+		};
 		configuredPeriods = cycles.map(cycleToPeriod);
 		cycleStatusDrafts = Object.fromEntries(configuredPeriods.map((period) => [period.id, period.status]));
 		const activeCycle = cycles.find((cycle) => cycle.status === 'OPEN');
@@ -3199,6 +4075,8 @@
 		try {
 			await api('/api/v1/demo/session', { method: 'DELETE' });
 			currentUser = null;
+			profileUser = null;
+			profileError = '';
 			ssoEmployeeId = '';
 			ssoPassword = '';
 			dashboard = null;
@@ -3211,6 +4089,7 @@
 			selectedContract = null;
 			assessmentStep = 1;
 			selectedHistoryId = '';
+			closeHistoryDetail();
 			reviewTrackFilter = 'ALL';
 			reviewStatusFilter = 'ALL';
 			reviewAgeFilter = 'ALL';
@@ -3251,7 +4130,7 @@
 		for (const item of contract.items) {
 			next[item.id] = {
 				actual: item.actual === null ? '' : String(item.actual),
-				evidence: item.evidence[0]?.reference ?? '',
+				evidence: item.evidence?.[0]?.reference ?? '',
 				note: item.note ?? '',
 				target: String(item.target),
 				weightPercent: String(Math.round(item.weight * 10000) / 100),
@@ -3259,10 +4138,18 @@
 			};
 		}
 		edits = next;
+		assessmentItemSaveStates = {};
 	}
 
 	async function openContract(id: string): Promise<void> {
 		const sameContract = selectedContract?.id === id;
+		if (!sameContract && selectedContract) {
+			selectedContract.items.forEach((item) => flushAssessmentItemSave(item.id));
+			flushReviewBehaviorSave();
+		}
+		if (!sameContract && view === 'mine') {
+			staffWorkspaceTab = 'KPI';
+		}
 		errorMessage = '';
 		auditEvents = [];
 		auditLoadFailed = false;
@@ -3270,7 +4157,14 @@
 			const response = await api<Envelope<PerformanceContract>>('/api/v1/contracts/' + id);
 			selectedContract = response.data;
 			setEdits(response.data);
-			if (!sameContract) assessmentStep = 1;
+			if (!sameContract) {
+				assessmentStep = 1;
+				reviewCorrectionSection = 'KPI';
+				reviewBehaviorSaveState = 'idle';
+				if (reviewBehaviorSaveTimer) clearTimeout(reviewBehaviorSaveTimer);
+				reviewBehaviorSaveTimer = undefined;
+				reviewBehaviorSaveQueued = false;
+			}
 			commentDraft = '';
 			reviewComment = '';
 			behaviorRevisionComment = '';
@@ -3284,8 +4178,18 @@
 				auditLoadFailed = true;
 			}
 		behaviorDraft = Object.fromEntries(
-			behaviorCriteria.map(({ key }) => [key, String(response.data.behavior_evaluation?.ratings?.[key] ?? '')])
-			) as Partial<Record<BehaviorKey, string>>;
+			behaviorCriteria.map((criterion) => [
+				criterion.code,
+				String(
+					response.data.behavior_evaluation?.ratings?.[criterion.code]
+						?? (criterion.legacy_key ? response.data.behavior_evaluation?.ratings?.[criterion.legacy_key] : undefined)
+						?? ''
+				)
+			])
+		) as Partial<Record<BehaviorKey, string>>;
+		attitudeExamplesDraft = Object.fromEntries(
+			behaviorCriteria.map((criterion) => [criterion.code, response.data.behavior_evaluation?.examples?.[criterion.code] ?? ''])
+		) as Partial<Record<BehaviorKey, string>>;
 		} catch (error) {
 			errorMessage = error instanceof Error ? error.message : 'Detail kontrak belum dapat dimuat.';
 		}
@@ -3303,6 +4207,10 @@
 	}
 
 	function closeSelectedContract(): void {
+		if (selectedContract) {
+			selectedContract.items.forEach((item) => flushAssessmentItemSave(item.id));
+			flushReviewBehaviorSave();
+		}
 		selectedContract = null;
 		if (view === 'mine') {
 			staffWorkspaceTab = 'KPI';
@@ -3337,9 +4245,13 @@
 	function itemDirty(item: ContractItem): boolean {
 		const edit = edits[item.id];
 		if (!edit) return false;
+		const actualText = draftText(edit.actual).trim();
+		const actualDirty = actualText === ''
+			? item.actual !== null
+			: Number(actualText) !== item.actual;
 		return (
-			draftText(edit.actual) !== (item.actual === null ? '' : String(item.actual)) ||
-			edit.evidence !== (item.evidence[0]?.reference ?? '') ||
+			actualDirty ||
+			edit.evidence.trim() !== (item.evidence?.[0]?.reference ?? '').trim() ||
 			edit.note !== (item.note ?? '') ||
 			Number(draftText(edit.target)) !== item.target ||
 			Number(draftText(edit.weightPercent)) / 100 !== item.weight
@@ -3362,11 +4274,315 @@
 		return true;
 	}
 
+	function updateAssessmentItemField(item: ContractItem, field: AssessmentItemField, value: string): void {
+		const edit = edits[item.id];
+		if (!edit) return;
+
+		edits = { ...edits, [item.id]: { ...edit, [field]: value } };
+		if (assessmentItemSaveStates[item.id] === 'error') errorMessage = '';
+		if (selectedContract && canReviewSubmitted(selectedContract)) {
+			scheduleReviewKpiSave(item.id);
+		} else {
+			scheduleAssessmentItemSave(item.id);
+		}
+	}
+
+	function scheduleReviewKpiSave(itemId: string): void {
+		const contractId = selectedContract?.id;
+		const item = selectedContract?.items.find((candidate) => candidate.id === itemId);
+		if (!contractId || !selectedContract || !canReviewSubmitted(selectedContract) || !item) return;
+
+		const existingTimer = assessmentItemSaveTimers[itemId];
+		if (existingTimer) clearTimeout(existingTimer);
+		if (!canSaveItem(item)) {
+			assessmentItemSaveStates[itemId] = 'waiting';
+			return;
+		}
+
+		assessmentItemSaveStates[itemId] = 'pending';
+		assessmentItemSaveTimers[itemId] = setTimeout(() => {
+			delete assessmentItemSaveTimers[itemId];
+			void persistReviewKpiCorrection(itemId, contractId);
+		}, 750);
+	}
+
+	function scheduleAssessmentItemSave(itemId: string): void {
+		const contractId = selectedContract?.id;
+		if (!contractId || !isBranchSelfAssessment()) return;
+
+		const existingTimer = assessmentItemSaveTimers[itemId];
+		if (existingTimer) clearTimeout(existingTimer);
+		assessmentItemSaveStates[itemId] = 'pending';
+		assessmentItemSaveTimers[itemId] = setTimeout(() => {
+			delete assessmentItemSaveTimers[itemId];
+			void persistAssessmentItem(itemId, contractId);
+		}, 800);
+	}
+
+	function flushAssessmentItemSave(itemId: string): void {
+		const timer = assessmentItemSaveTimers[itemId];
+		if (timer) {
+			clearTimeout(timer);
+			delete assessmentItemSaveTimers[itemId];
+		}
+		const item = selectedContract?.items.find((candidate) => candidate.id === itemId);
+		if (!selectedContract || !item) return;
+		if (canReviewSubmitted(selectedContract)) {
+			void persistReviewKpiCorrection(itemId, selectedContract.id);
+			return;
+		}
+		if (itemDirty(item)) void persistAssessmentItem(itemId, selectedContract.id);
+	}
+
+	async function persistAssessmentItem(itemId: string, contractId: string): Promise<void> {
+		if (selectedContract?.id !== contractId || !isBranchSelfAssessment()) return;
+		const item = selectedContract.items.find((candidate) => candidate.id === itemId);
+		const edit = edits[itemId];
+		if (!item || !edit) return;
+		if (!itemDirty(item)) {
+			assessmentItemSaveStates[itemId] = 'saved';
+			return;
+		}
+
+		if (assessmentItemSavesInFlight.has(itemId)) {
+			assessmentItemSavesQueued.add(itemId);
+			return;
+		}
+
+		const actualText = draftText(edit.actual).trim();
+		const evidence = edit.evidence.trim();
+		const actual = actualText === '' ? null : Number(actualText);
+		if (actual !== null && !Number.isFinite(actual)) {
+			assessmentItemSaveStates[itemId] = 'error';
+			return;
+		}
+		const scoreIsValid = actual !== null && calculateItemScore(item.score_type, item.target, actual) !== null;
+		const payload = {
+			actual,
+			note: edit.note,
+			evidence: evidence ? [{ label: 'Referensi', reference: evidence }] : [],
+			state: scoreIsValid && evidence ? 'VALID' : 'PENDING'
+		};
+
+		assessmentItemSavesInFlight.add(itemId);
+		assessmentItemSaveStates[itemId] = 'saving';
+		try {
+			const response = await api<Envelope<ContractItem>>(
+				'/api/v1/contracts/' + contractId + '/items/' + itemId,
+				{ method: 'PATCH', body: JSON.stringify(payload) }
+			);
+			if (selectedContract?.id === contractId) {
+				const updatedContract = {
+					...selectedContract,
+					items: selectedContract.items.map((candidate) => candidate.id === itemId ? response.data : candidate)
+				};
+				selectedContract = updatedContract;
+				contracts = contracts.map((contract) => contract.id === contractId ? updatedContract : contract);
+				assessmentItemSaveStates[itemId] = itemDirty(response.data) ? 'pending' : 'saved';
+			}
+		} catch (error) {
+			if (selectedContract?.id === contractId) {
+				assessmentItemSaveStates[itemId] = 'error';
+				errorMessage = error instanceof Error ? error.message : 'Perubahan KPI belum tersimpan.';
+			}
+		} finally {
+			assessmentItemSavesInFlight.delete(itemId);
+			if (assessmentItemSavesQueued.delete(itemId) && selectedContract?.id === contractId) {
+				await persistAssessmentItem(itemId, contractId);
+			}
+		}
+	}
+
+	async function persistReviewKpiCorrection(itemId: string, contractId: string): Promise<void> {
+		if (selectedContract?.id !== contractId || !canReviewSubmitted(selectedContract)) return;
+		const item = selectedContract.items.find((candidate) => candidate.id === itemId);
+		const edit = edits[itemId];
+		if (!item || !edit) return;
+		if (!canSaveItem(item)) {
+			assessmentItemSaveStates[itemId] = 'waiting';
+			return;
+		}
+
+		if (assessmentItemSavesInFlight.has(itemId)) {
+			assessmentItemSavesQueued.add(itemId);
+			return;
+		}
+
+		const actual = Number(draftText(edit.actual).trim());
+		const reviewerComment = edit.reason.trim();
+		if (!Number.isFinite(actual)) {
+			assessmentItemSaveStates[itemId] = 'error';
+			return;
+		}
+
+		assessmentItemSavesInFlight.add(itemId);
+		assessmentItemSaveStates[itemId] = 'saving';
+		try {
+			const response = await api<Envelope<ContractItem>>(
+				'/api/v1/contracts/' + contractId + '/items/' + itemId,
+				{ method: 'PATCH', body: JSON.stringify({ actual, reviewer_comment: reviewerComment }) }
+			);
+			if (selectedContract?.id === contractId) {
+				const updatedContract = {
+					...selectedContract,
+					items: selectedContract.items.map((candidate) => candidate.id === itemId ? response.data : candidate)
+				};
+				selectedContract = updatedContract;
+				contracts = contracts.map((contract) => contract.id === contractId ? updatedContract : contract);
+
+				const currentEdit = edits[itemId];
+				const draftMatchesSaved = Boolean(currentEdit)
+					&& Number(draftText(currentEdit.actual)) === response.data.actual
+					&& currentEdit.reason.trim() === reviewerComment;
+				if (draftMatchesSaved && currentEdit) {
+					edits = {
+						...edits,
+						[itemId]: {
+							...currentEdit,
+							actual: response.data.actual === null ? '' : String(response.data.actual),
+							reason: ''
+						}
+					};
+					assessmentItemSaveStates[itemId] = 'saved';
+				} else {
+					assessmentItemSaveStates[itemId] = itemActualDirty(response.data) ? 'pending' : 'waiting';
+				}
+				errorMessage = '';
+			}
+		} catch (error) {
+			if (selectedContract?.id === contractId) {
+				assessmentItemSaveStates[itemId] = 'error';
+				errorMessage = error instanceof Error ? error.message : 'Koreksi KPI belum tersimpan.';
+			}
+		} finally {
+			assessmentItemSavesInFlight.delete(itemId);
+			if (assessmentItemSavesQueued.delete(itemId) && selectedContract?.id === contractId) {
+				await persistReviewKpiCorrection(itemId, contractId);
+			}
+		}
+	}
+
 	function behaviorDraftDirty(): boolean {
 		if (!selectedContract) return false;
-		return behaviorCriteria.some(({ key }) =>
-			Number(behaviorDraft[key]) !== Number(selectedContract?.behavior_evaluation?.ratings?.[key])
+		return behaviorCriteria.some((criterion) =>
+			Number(behaviorDraft[criterion.code]) !== Number(savedBehaviorRating(criterion, selectedContract?.behavior_evaluation?.ratings))
 		);
+	}
+
+	function attitudeExamplesDraftDirty(): boolean {
+		if (!selectedContract) return false;
+		return behaviorCriteria.some((criterion) =>
+			(attitudeExamplesDraft[criterion.code] ?? '') !== (selectedContract?.behavior_evaluation?.examples?.[criterion.code] ?? '')
+		);
+	}
+
+	function updateBehaviorRating(criterion: BehaviorCriterion, value: string): void {
+		behaviorDraft = { ...behaviorDraft, [criterion.code]: value };
+		if (selectedContract && canReviewSubmitted(selectedContract)) {
+			if (reviewBehaviorSaveState === 'error') errorMessage = '';
+			scheduleReviewBehaviorSave();
+		}
+	}
+
+	function updateBehaviorRevisionComment(value: string): void {
+		behaviorRevisionComment = value;
+		if (selectedContract && canReviewSubmitted(selectedContract)) {
+			if (reviewBehaviorSaveState === 'error') errorMessage = '';
+			scheduleReviewBehaviorSave();
+		}
+	}
+
+	function reviewBehaviorCorrectionReady(): boolean {
+		return Boolean(
+			selectedContract &&
+			canReviewSubmitted(selectedContract) &&
+			behaviorDraftDirty() &&
+			behaviorCriteria.every((criterion) => isValidBehaviorRating(criterion, behaviorDraft[criterion.code])) &&
+			behaviorRevisionComment.trim()
+		);
+	}
+
+	function scheduleReviewBehaviorSave(): void {
+		const contractId = selectedContract?.id;
+		if (!contractId || !selectedContract || !canReviewSubmitted(selectedContract)) return;
+		if (reviewBehaviorSaveTimer) clearTimeout(reviewBehaviorSaveTimer);
+		if (!reviewBehaviorCorrectionReady()) {
+			reviewBehaviorSaveState = 'waiting';
+			return;
+		}
+
+		reviewBehaviorSaveState = 'pending';
+		reviewBehaviorSaveTimer = setTimeout(() => {
+			reviewBehaviorSaveTimer = undefined;
+			void persistReviewBehaviorCorrection(contractId);
+		}, 750);
+	}
+
+	function flushReviewBehaviorSave(): void {
+		if (reviewBehaviorSaveTimer) clearTimeout(reviewBehaviorSaveTimer);
+		reviewBehaviorSaveTimer = undefined;
+		if (selectedContract && canReviewSubmitted(selectedContract)) {
+			void persistReviewBehaviorCorrection(selectedContract.id);
+		}
+	}
+
+	async function persistReviewBehaviorCorrection(contractId: string): Promise<void> {
+		if (selectedContract?.id !== contractId || !canReviewSubmitted(selectedContract)) return;
+		if (!reviewBehaviorCorrectionReady()) {
+			reviewBehaviorSaveState = 'waiting';
+			return;
+		}
+		if (reviewBehaviorSaveInFlight) {
+			reviewBehaviorSaveQueued = true;
+			return;
+		}
+
+		const ratings = Object.fromEntries(
+			behaviorCriteria.map((criterion) => [criterion.code, Number(behaviorDraft[criterion.code])])
+		);
+		const examples = Object.fromEntries(
+			behaviorCriteria.map((criterion) => [criterion.code, (attitudeExamplesDraft[criterion.code] ?? '').trim()])
+		);
+		const reviewerComment = behaviorRevisionComment.trim();
+		reviewBehaviorSaveInFlight = true;
+		reviewBehaviorSaveState = 'saving';
+		try {
+			const response = await api<Envelope<{ behavior_evaluation: BehaviorEvaluation }>>(
+				'/api/v1/contracts/' + contractId + '/behavior',
+				{
+					method: 'PUT',
+					body: JSON.stringify({ ratings, examples, reviewer_comment: reviewerComment })
+				}
+			);
+			if (selectedContract?.id === contractId) {
+				const updatedContract = { ...selectedContract, behavior_evaluation: response.data.behavior_evaluation };
+				selectedContract = updatedContract;
+				contracts = contracts.map((contract) => contract.id === contractId ? updatedContract : contract);
+
+				const ratingsStillMatch = behaviorCriteria.every(
+					(criterion) => Number(behaviorDraft[criterion.code]) === ratings[criterion.code]
+				);
+				const commentStillMatches = behaviorRevisionComment.trim() === reviewerComment;
+				if (ratingsStillMatch && commentStillMatches) {
+					behaviorRevisionComment = '';
+					reviewBehaviorSaveState = 'saved';
+				} else {
+					reviewBehaviorSaveState = reviewBehaviorCorrectionReady() ? 'pending' : 'waiting';
+				}
+				errorMessage = '';
+			}
+		} catch (error) {
+			if (selectedContract?.id === contractId) {
+				reviewBehaviorSaveState = 'error';
+				errorMessage = error instanceof Error ? error.message : 'Koreksi sikap belum tersimpan.';
+			}
+		} finally {
+			reviewBehaviorSaveInFlight = false;
+			if (reviewBehaviorSaveQueued && selectedContract?.id === contractId) {
+				reviewBehaviorSaveQueued = false;
+				await persistReviewBehaviorCorrection(contractId);
+			}
+		}
 	}
 
 	async function saveItem(item: ContractItem): Promise<void> {
@@ -3432,18 +4648,18 @@
 
 	async function saveBehaviorEvaluation(): Promise<boolean> {
 		if (!selectedContract) return false;
-		const missing = behaviorCriteria.filter(({ key }) => !behaviorDraft[key]);
+		const missing = behaviorCriteria.filter((criterion) => !isValidBehaviorRating(criterion, behaviorDraft[criterion.code]));
 		if (missing.length > 0) {
-			errorMessage = `${missing.length} indikator perilaku belum dinilai.`;
+			errorMessage = `${missing.length} indikator sikap belum dinilai.`;
 			return false;
 		}
 		const isReviewCorrection = canReviewSubmitted(selectedContract);
 		if (isReviewCorrection && !behaviorDraftDirty()) {
-			errorMessage = 'Ubah minimal satu nilai perilaku sebelum menyimpan revisi.';
+			errorMessage = 'Ubah minimal satu nilai sikap sebelum menyimpan revisi.';
 			return false;
 		}
 		if (isReviewCorrection && !behaviorRevisionComment.trim()) {
-			errorMessage = 'Catatan alasan koreksi perilaku wajib diisi.';
+			errorMessage = 'Catatan alasan koreksi sikap wajib diisi.';
 			return false;
 		}
 
@@ -3454,18 +4670,19 @@
 			await api('/api/v1/contracts/' + selectedContract.id + '/behavior', {
 				method: 'PUT',
 				body: JSON.stringify({
-					ratings: Object.fromEntries(behaviorCriteria.map(({ key }) => [key, Number(behaviorDraft[key])])),
+					ratings: Object.fromEntries(behaviorCriteria.map((criterion) => [criterion.code, Number(behaviorDraft[criterion.code])])),
+					examples: Object.fromEntries(behaviorCriteria.map((criterion) => [criterion.code, (attitudeExamplesDraft[criterion.code] ?? '').trim()])),
 					...(isReviewCorrection ? { reviewer_comment: behaviorRevisionComment.trim() } : {})
 				})
 			});
 			behaviorRevisionComment = '';
 			await refreshSelectedContract();
 			successMessage = isReviewCorrection
-				? `Koreksi perilaku tersimpan. Nilai akhir sekarang ${formatNumber(summaryFinalScore(), 2)}.`
-				: 'Penilaian perilaku tersimpan.';
+				? `Koreksi sikap tersimpan. Nilai akhir sekarang ${formatNumber(summaryFinalScore(), 2)}.`
+				: 'Penilaian sikap tersimpan.';
 			return true;
 		} catch (error) {
-			errorMessage = error instanceof Error ? error.message : 'Nilai perilaku belum tersimpan.';
+			errorMessage = error instanceof Error ? error.message : 'Penilaian sikap belum tersimpan.';
 			return false;
 		} finally {
 			busy = false;
@@ -3539,6 +4756,7 @@
 	function recordMenuAccess(next: AuditMenuKey, previous: AuditMenuKey): Promise<void> {
 		if (!currentUser) return Promise.resolve();
 		const labels: Record<AuditMenuKey, string> = {
+			profile: 'Profil saya',
 			overview: 'Ringkasan',
 			mine: 'KPI saya',
 				reviews: canReviewInbox() ? 'Inbox evaluasi' : 'Tinjauan nilai',
@@ -3546,16 +4764,18 @@
 			periods: 'Periode penilaian',
 			history: 'Riwayat saya',
 			monitoring: 'Monitoring',
+			performanceSummary: 'Ringkasan Direksi',
 			catalog: 'Katalog KPI',
 			mapping: 'Mapping KPI',
 			positionKpis: 'Indikator jabatan',
+			scoreWeights: 'Bobot penilaian',
 			positions: 'Master jabatan',
 			ssoMappings: 'Mapping identitas SSO',
 			audit: 'Audit trail keputusan',
 			comparison: 'Banding periode',
 			auditLog: 'Audit log',
 			'mine-kpi': 'KPI',
-			'mine-behavior': 'Perilaku',
+			'mine-behavior': 'Sikap',
 			'mine-approval': 'Periksa penilaian',
 			'mine-history': 'Riwayat tindakan'
 		};
@@ -3563,6 +4783,144 @@
 			method: 'POST',
 			body: JSON.stringify({ menu_key: next, menu_label: labels[next], previous_menu: previous, previous_menu_label: labels[previous] })
 		}).then(() => undefined).catch(() => undefined);
+	}
+
+	async function loadPerformanceSummary(): Promise<void> {
+		if (!canViewPerformanceSummary()) return;
+
+		performanceSummaryLoading = true;
+		performanceSummaryFailed = false;
+		const params = new URLSearchParams();
+		for (const [key, value] of Object.entries(performanceSummaryFilter)) {
+			if (value && value !== performanceSummaryAllOption && value !== performanceSummaryLatestOption) {
+				params.set(key, value);
+			}
+		}
+
+		try {
+			const query = params.toString();
+			const response = await api<Envelope<PerformanceSummaryData>>(
+				'/api/v1/performance-summary' + (query ? '?' + query : '')
+			);
+			performanceSummary = response.data;
+			performanceSummaryUsingDemo = false;
+			performanceSummaryFilter = {
+				cycle_id: response.data.filters.selected.cycle_id ?? performanceSummaryLatestOption,
+				region_id: response.data.filters.selected.region_id ?? performanceSummaryAllOption,
+				office_id: response.data.filters.selected.office_id ?? performanceSummaryAllOption,
+				position_id: response.data.filters.selected.position_id ?? performanceSummaryAllOption
+			};
+		} catch {
+			performanceSummaryFailed = false;
+			performanceSummaryUsingDemo = true;
+			performanceSummary = performanceSummaryDemo;
+			performanceSummaryFilter = {
+				cycle_id: performanceSummaryDemo.filters.selected.cycle_id ?? performanceSummaryLatestOption,
+				region_id: performanceSummaryDemo.filters.selected.region_id ?? performanceSummaryAllOption,
+				office_id: performanceSummaryDemo.filters.selected.office_id ?? performanceSummaryAllOption,
+				position_id: performanceSummaryDemo.filters.selected.position_id ?? performanceSummaryAllOption
+			};
+		} finally {
+			performanceSummaryLoading = false;
+		}
+	}
+
+	function applyPerformanceSummaryFilters(event: SubmitEvent): void {
+		event.preventDefault();
+		if (!performanceSummaryUsingDemo) {
+			void loadPerformanceSummary();
+			return;
+		}
+
+		const selectedCycle = performanceSummaryDemo.filters.cycles.find((cycle) => cycle.id === performanceSummaryFilter.cycle_id);
+		const selectedTrend = performanceSummaryDemo.trend.find((row) => row.cycle_id === performanceSummaryFilter.cycle_id);
+		if (!selectedCycle || !selectedTrend) return;
+
+		performanceSummary = {
+			...performanceSummaryDemo,
+			summary: {
+				...performanceSummaryDemo.summary,
+				cycle: selectedCycle,
+				average_final_score: selectedTrend.average_final_score,
+				final_count: selectedTrend.final_count,
+				final_status_count: selectedTrend.final_count,
+				standard_percent: selectedTrend.standard_percent
+			}
+		};
+	}
+
+	function openPerformanceSummary(): void {
+		if (!canViewPerformanceSummary()) {
+			errorMessage = 'Menu Ringkasan Direksi hanya tersedia untuk level PE dan Admin.';
+			return;
+		}
+
+		setView('performanceSummary');
+	}
+
+	function performanceTrendPoints(): Array<{ x: number; y: number; name: string; value: number; count: number }> {
+		const rows = performanceSummary?.trend ?? [];
+		if (rows.length === 0) return [];
+
+		const values = rows.map((row) => row.average_final_score);
+		const { minimum, maximum } = performanceTrendRange(values);
+		const range = Math.max(maximum - minimum, 1);
+
+		return rows.map((row, index) => ({
+			x: rows.length === 1 ? 340 : 58 + (index / (rows.length - 1)) * 560,
+			y: 222 - ((row.average_final_score - minimum) / range) * 190,
+			name: row.period_name,
+			value: row.average_final_score,
+			count: row.final_count
+		}));
+	}
+
+	function performanceTrendRange(values: number[]): { minimum: number; maximum: number } {
+		let minimum = Math.max(0, Math.floor(Math.min(...values)));
+		let maximum = Math.min(120, Math.ceil(Math.max(...values)));
+		if (maximum - minimum < 4) {
+			const midpoint = (minimum + maximum) / 2;
+			minimum = Math.max(0, Math.floor(midpoint - 2));
+			maximum = Math.min(120, Math.ceil(midpoint + 2));
+			if (maximum - minimum < 4) {
+				minimum = Math.max(0, maximum - 4);
+				maximum = Math.min(120, minimum + 4);
+			}
+		}
+		return { minimum, maximum };
+	}
+
+	function performanceTrendLine(): string {
+		return performanceTrendPoints().map((point) => `${point.x},${point.y}`).join(' ');
+	}
+
+	function performanceTrendTicks(): Array<{ y: number; value: number }> {
+		const rows = performanceSummary?.trend ?? [];
+		if (rows.length === 0) return [];
+		const values = rows.map((row) => row.average_final_score);
+		const { minimum, maximum } = performanceTrendRange(values);
+
+		return Array.from({ length: 9 }, (_, step) => {
+			const value = maximum - ((maximum - minimum) / 8) * step;
+			return { y: 32 + step * (190 / 8), value };
+		});
+	}
+
+	function maximumGradeCount(): number {
+		return Math.max(1, ...(performanceSummary?.grades.map((grade) => grade.count) ?? [0]));
+	}
+
+	function performanceGradeTicks(): Array<{ value: number; y: number }> {
+		const maximum = maximumGradeCount();
+		const step = maximum <= 2 ? 1 : Math.ceil(maximum / 4);
+		const values = new Set<number>([0, maximum]);
+		for (let value = step; value < maximum; value += step) {
+			values.add(value);
+		}
+		return [...values].sort((first, second) => first - second).map((value) => ({
+			value,
+			y: 252 - (value / maximum) * 224
+		}));
 	}
 
 	async function loadAdminAuditLog(page = 1): Promise<void> {
@@ -3586,7 +4944,19 @@
 	}
 
 	function setView(next: WorkspaceView, logSameView = false): void {
+		if (next === 'monitoring' && !canViewMonitoring()) {
+			errorMessage = 'Akses Monitoring Penilaian belum diberikan melalui RBAC.';
+			return;
+		}
+		if (next === 'performanceSummary' && !canViewPerformanceSummary()) {
+			errorMessage = 'Menu Ringkasan Direksi hanya tersedia untuk level PE dan Admin.';
+			return;
+		}
+
 		const previous = view;
+		if (next !== 'history' && historyDetailMode) {
+			closeHistoryDetail();
+		}
 		view = next;
 		if (next !== 'positions') {
 			positionEditorOpen = false;
@@ -3601,6 +4971,7 @@
 			? recordMenuAccess(next, previous)
 			: Promise.resolve();
 		if (next === 'auditLog') void accessLog.then(() => loadAdminAuditLog());
+		if (next === 'performanceSummary') void accessLog.then(() => loadPerformanceSummary());
 	}
 
 	function pageTitle(): string {
@@ -3612,14 +4983,21 @@
 		if (view === 'assignment') return staffTrack() ? `Isi KPI · ${staffTrackLabel()}` : 'Isi KPI jabatan';
 		if (view === 'periods') return 'Atur periode';
 		if (view === 'monitoring') return 'Monitoring Admin KPI';
+		if (view === 'performanceSummary') return 'Ringkasan Direksi';
 		if (view === 'audit') return 'Audit trail keputusan';
 		if (view === 'auditLog') return 'Audit log';
 		if (view === 'comparison') return 'Banding periode';
 		if (view === 'catalog') return 'Katalog KPI dan target';
 		if (view === 'mapping' || view === 'positionKpis') return 'Indikator KPI jabatan';
+		if (view === 'scoreWeights') return 'Bobot penilaian';
 		if (view === 'positions') return 'Master jabatan';
 		if (view === 'ssoMappings') return 'Mapping identitas SSO';
-		if (view === 'history') return 'Riwayat penilaian';
+		if (view === 'history') {
+			if (historyDetailMode === 'REPORT') return 'Rapor kinerja';
+			if (historyDetailMode === 'FORM') return 'Detail formulir';
+			return 'Riwayat penilaian';
+		}
+		if (view === 'profile') return 'Profil saya';
 		if (view === 'overview' && canViewStaffHistory()) return 'Dashboard saya';
 		return 'Ringkasan kinerja';
 	}
@@ -3683,15 +5061,38 @@
 
 		const sections: WorkspaceNavigationSection[] = [{ label: 'Ruang kerja', items: workspaceItems }];
 
+		const administrationItems: WorkspaceNavigationSection['items'] = [];
 		if (hasAdminAccess()) {
-			sections.push({
-				label: 'Administrasi',
-				items: [
-					{ id: 'positionKpis', label: 'Indikator jabatan', icon: ListPlus, active: view === 'positionKpis', onSelect: navigationAction(openAssignmentMapping) },
-					{ id: 'periods', label: 'Periode penilaian', icon: CalendarDays, active: view === 'periods', onSelect: navigationAction(() => setView('periods')) },
-					{ id: 'auditLog', label: 'Audit log', icon: FileClock, active: view === 'auditLog', onSelect: navigationAction(() => setView('auditLog')) }
-				]
+			administrationItems.push(
+				{ id: 'positionKpis', label: 'Indikator jabatan', icon: ListPlus, active: view === 'positionKpis', onSelect: navigationAction(openAssignmentMapping) },
+				{ id: 'scoreWeights', label: 'Bobot penilaian', icon: ChartNoAxesColumnIncreasing, active: view === 'scoreWeights', onSelect: navigationAction(() => { setView('scoreWeights'); void loadAssessmentScoreWeights(); }) },
+				{ id: 'periods', label: 'Periode penilaian', icon: CalendarDays, active: view === 'periods', onSelect: navigationAction(() => setView('periods')) },
+				{ id: 'auditLog', label: 'Audit log', icon: FileClock, active: view === 'auditLog', onSelect: navigationAction(() => setView('auditLog')) }
+			);
+		}
+		if (canViewMonitoring()) {
+			administrationItems.push({
+				id: 'monitoring',
+				label: 'Monitoring penilaian',
+				icon: ChartNoAxesColumnIncreasing,
+				active: view === 'monitoring',
+				onSelect: navigationAction(openMonitoring)
 			});
+		}
+		if (canViewPerformanceSummary()) {
+			sections.push({
+				label: 'Pimpinan',
+				items: [{
+					id: 'performanceSummary',
+					label: 'Ringkasan Direksi',
+					icon: ChartNoAxesColumnIncreasing,
+					active: view === 'performanceSummary',
+					onSelect: navigationAction(openPerformanceSummary)
+				}]
+			});
+		}
+		if (administrationItems.length > 0) {
+			sections.push({ label: 'Administrasi', items: administrationItems });
 		}
 
 		return sections;
@@ -3808,10 +5209,11 @@
 			userName={currentUser.display_name}
 			userRole={roleListLabel(currentUser.access_role, currentUser.access_roles)}
 			userInitials={initials(currentUser.display_name)}
+			profileActive={view === 'profile'}
 			isDark={isDark}
 			busy={busy}
-			onToggleCollapsed={toggleSidebarCollapsed}
 			onToggleTheme={toggleTheme}
+			onOpenProfile={openProfile}
 			onLogout={logout}
 			onClose={closeMobileSidebar}
 		/>
@@ -3819,6 +5221,22 @@
 		<div class="workspace">
 			<header class="topbar">
 				<div class="topbar-leading">
+					<Button
+						variant="ghost"
+						size="icon"
+						class="desktop-sidebar-toggle"
+						aria-label={sidebarCollapsed ? 'Perlebar sidebar' : 'Ciutkan sidebar'}
+						aria-expanded={!sidebarCollapsed}
+						aria-controls="main-sidebar"
+						title={sidebarCollapsed ? 'Perlebar sidebar' : 'Ciutkan sidebar'}
+						onclick={toggleSidebarCollapsed}
+					>
+						{#if sidebarCollapsed}
+							<PanelLeftOpen size={18} strokeWidth={1.8} aria-hidden="true" />
+						{:else}
+							<PanelLeftClose size={18} strokeWidth={1.8} aria-hidden="true" />
+						{/if}
+					</Button>
 					<Button
 						variant="ghost"
 						size="icon"
@@ -3830,7 +5248,11 @@
 					>
 						<Menu size={19} strokeWidth={1.8} aria-hidden="true" />
 					</Button>
-				<div class="breadcrumb">Tera <span>/</span> {pageTitle()}</div>
+				<div class="breadcrumb">
+					<span class="breadcrumb-root">Tera</span>
+					<span class="breadcrumb-separator" aria-hidden="true">/</span>
+					<h1 class="breadcrumb-current" aria-current="page">{pageTitle()}</h1>
+				</div>
 				</div>
 				<div class="topbar-actions">
 					<Button
@@ -3844,12 +5266,9 @@
 						<Bell size={18} strokeWidth={1.8} aria-hidden="true" />
 						{#if dashboard && dashboard.contracts_needing_action > 0}<span class="notification-count" aria-hidden="true">{dashboard.contracts_needing_action}</span>{/if}
 					</Button>
-					<span class="user-avatar topbar-profile" role="img" aria-label={'Profil ' + currentUser.display_name} title={currentUser.display_name}>
-						<UserRound size={18} strokeWidth={1.8} aria-hidden="true" />
-					</span>
 				</div>
 			</header>
-			<main class="page-content">
+			<main class="page-content" class:has-performance-summary={view === 'performanceSummary'}>
 				{#snippet openInputCycleCards()}
 					{@const openCycles = openInputCycles()}
 					{#if openCycles.length === 0}
@@ -3865,7 +5284,7 @@
 									<div class="open-cycle-copy">
 										<span>{periodCadenceLabel(cycleCadenceMonths(cycle))} · {formatDate(cycle.starts_at)} – {formatDate(cycle.ends_at)}</span>
 										<h3>{cycle.name}</h3>
-										<p>{contract?.status === 'REVISION' ? 'Penilai meminta perbaikan pada penilaian ini.' : contract ? 'Draf tersimpan. Lanjutkan pengisian KPI jabatan Anda.' : 'Wajib diisi. Lengkapi KPI jabatan dan lima indikator perilaku.'}</p>
+										<p>{contract?.status === 'REVISION' ? 'Penilai meminta perbaikan pada penilaian ini.' : contract ? 'Draf tersimpan. Lanjutkan pengisian KPI jabatan Anda.' : `Wajib diisi. Lengkapi KPI jabatan dan ${behaviorCriteria.length} indikator sikap.`}</p>
 									</div>
 									<div class="open-cycle-actions">
 										<Badge variant={contract ? statusVariant(contract.status) : 'default'}>{contract ? statusNames[contract.status] : 'Wajib diisi'}</Badge>
@@ -3876,30 +5295,31 @@
 						</div>
 					{/if}
 				{/snippet}
-				<div class="page-heading">
-					<div>
-						<p class="eyebrow">{view === 'periods' || view === 'positionKpis' ? 'KONFIGURASI ADMIN' : view === 'history' ? 'RIWAYAT SAYA' : view === 'reviews' ? 'TINJAUAN PENILAIAN' : view === 'assignment' ? 'PILIH PERIODE' : view === 'mine' && canViewStaffHistory() ? staffDashboardPeriodLabel() : (dashboard?.cycle.name ?? 'KCU UTAMA')}</p>
-						<h1>{pageTitle()}</h1>
-						<p class="page-subtitle">{currentUser.org_unit_name} · {currentUser.position_name}</p>
-					</div>
-					{#if dashboard?.cycle && view !== 'mine' && view !== 'assignment' && view !== 'periods' && view !== 'history' && view !== 'monitoring' && view !== 'catalog' && view !== 'mapping' && view !== 'positionKpis' && view !== 'positions' && view !== 'ssoMappings' && view !== 'audit' && view !== 'comparison'}
-						<div class="period-pill"><span class="period-dot"></span><span class="period-pill-copy"><span><strong>Siklus penilaian:</strong> {formatDate(dashboard.cycle.starts_at)} – {formatDate(dashboard.cycle.ends_at)}</span><small>Periode realisasi: {cycleMeasurementRange(dashboard.cycle)}</small></span></div>
-					{/if}
-				</div>
-
-				{#if view === 'mine' && canViewStaffHistory()}
-					<nav class="staff-workspace-tabs" aria-label="Bagian KPI saya" role="tablist">
-						<button id="staff-tab-kpi" type="button" role="tab" aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'KPI'} class:active={staffWorkspaceTab === 'KPI'} onclick={() => void selectStaffWorkspaceTab('KPI')}>KPI</button>
-						<button id="staff-tab-behavior" type="button" role="tab" aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'BEHAVIOR'} class:active={staffWorkspaceTab === 'BEHAVIOR'} onclick={() => void selectStaffWorkspaceTab('BEHAVIOR')}>Perilaku</button>
-						<button id="staff-tab-approval" type="button" role="tab" aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'APPROVAL'} class:active={staffWorkspaceTab === 'APPROVAL'} onclick={() => void selectStaffWorkspaceTab('APPROVAL')}>Periksa</button>
-						<button id="staff-tab-history" type="button" role="tab" aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'HISTORY'} class:active={staffWorkspaceTab === 'HISTORY'} onclick={() => void selectStaffWorkspaceTab('HISTORY')}>Riwayat tindakan</button>
-					</nav>
+				{#if dashboard?.cycle && view !== 'mine' && view !== 'assignment' && view !== 'periods' && view !== 'history' && view !== 'monitoring' && view !== 'performanceSummary' && view !== 'catalog' && view !== 'mapping' && view !== 'positionKpis' && view !== 'scoreWeights' && view !== 'positions' && view !== 'ssoMappings' && view !== 'audit' && view !== 'comparison' && view !== 'profile'}
+					<div class="period-pill"><span class="period-dot"></span><span class="period-pill-copy"><span><strong>Siklus penilaian:</strong> {formatDate(dashboard.cycle.starts_at)} – {formatDate(dashboard.cycle.ends_at)}</span><small>Periode realisasi: {cycleMeasurementRange(dashboard.cycle)}</small></span></div>
 				{/if}
 
-				{#if view !== 'mine'}
+				{#if view === 'mine' && canViewStaffHistory()}
+					<div class="staff-workspace-tabs" aria-label="Bagian KPI saya" role="tablist">
+						<button id="staff-tab-kpi" type="button" role="tab" tabindex={staffWorkspaceTab === 'KPI' ? 0 : -1} aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'KPI'} class:active={staffWorkspaceTab === 'KPI'} onclick={() => void selectStaffWorkspaceTab('KPI')} onkeydown={(event) => void handleStaffWorkspaceTabKeydown(event, 'KPI')}>KPI</button>
+						<button id="staff-tab-behavior" type="button" role="tab" tabindex={staffWorkspaceTab === 'BEHAVIOR' ? 0 : -1} aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'BEHAVIOR'} class:active={staffWorkspaceTab === 'BEHAVIOR'} onclick={() => void selectStaffWorkspaceTab('BEHAVIOR')} onkeydown={(event) => void handleStaffWorkspaceTabKeydown(event, 'BEHAVIOR')}>Sikap</button>
+						<button id="staff-tab-approval" type="button" role="tab" tabindex={staffWorkspaceTab === 'APPROVAL' ? 0 : -1} aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'APPROVAL'} class:active={staffWorkspaceTab === 'APPROVAL'} onclick={() => void selectStaffWorkspaceTab('APPROVAL')} onkeydown={(event) => void handleStaffWorkspaceTabKeydown(event, 'APPROVAL')}>Periksa</button>
+						<button id="staff-tab-history" type="button" role="tab" tabindex={staffWorkspaceTab === 'HISTORY' ? 0 : -1} aria-controls="staff-workspace-tab-panel" aria-selected={staffWorkspaceTab === 'HISTORY'} class:active={staffWorkspaceTab === 'HISTORY'} onclick={() => void selectStaffWorkspaceTab('HISTORY')} onkeydown={(event) => void handleStaffWorkspaceTabKeydown(event, 'HISTORY')}>Riwayat tindakan</button>
+					</div>
+				{/if}
+
+				{#if selectedContract && view !== 'mine' && canReviewSubmitted(selectedContract)}
+					<div class="staff-workspace-tabs" role="tablist" aria-label="Bagian tinjauan nilai">
+						{#each staffWorkspaceTabs as tab, index (tab)}
+							<button id={'review-section-' + tab.toLowerCase()} type="button" role="tab" tabindex={reviewCorrectionSection === tab ? 0 : -1} aria-controls={'review-' + tab.toLowerCase() + '-panel'} aria-selected={reviewCorrectionSection === tab} class:active={reviewCorrectionSection === tab} onclick={() => (reviewCorrectionSection = tab)} onkeydown={(event) => handleReviewTabKeydown(event, index, staffWorkspaceTabs.length)}>{staffWorkspaceTabLabels[tab]}</button>
+						{/each}
+					</div>
+				{/if}
+
+				{#if view !== 'mine' && view !== 'profile' && view !== 'performanceSummary' && !(view === 'history' && historyDetailMode)}
 				<div class="notice scoring-notice" role="note">
 					<Info class="notice-mark" size={17} strokeWidth={1.8} aria-hidden="true" />
-							<div><strong>Bobot penilaian</strong><p>Nilai akhir terdiri dari 80% KPI jabatan dan 20% perilaku.</p></div>
+							<div><strong>Bobot penilaian</strong><p>Nilai akhir terdiri dari {assessmentScoreWeights.kpi_percent}% KPI jabatan dan {assessmentScoreWeights.attitude_percent}% sikap.</p></div>
 				</div>
 				{/if}
 				{#if errorMessage || successMessage}
@@ -3907,6 +5327,52 @@
 						{#if errorMessage}<p class="alert error-alert" role="alert">{errorMessage}</p>{/if}
 						{#if successMessage}<p class="alert success-alert" role="status">{successMessage}</p>{/if}
 					</div>
+				{/if}
+
+				{#if view === 'profile'}
+					<Card.Root class="profile-panel" role="region" aria-labelledby="profile-title">
+						<Card.Header class="profile-panel-heading border-b">
+							<div class="profile-identity">
+								<span class="profile-avatar" aria-hidden="true">{initials(profileUser?.display_name ?? currentUser.display_name)}</span>
+								<div>
+									<p class="eyebrow">PROFIL SAYA</p>
+									<Card.Title id="profile-title" role="heading" aria-level={2} class="profile-title">{profileUser?.display_name ?? currentUser.display_name}</Card.Title>
+									<Card.Description class="profile-panel-description">{profileUser ? `${profileUser.position_name} · ${profileUser.org_unit_name}` : `${currentUser.position_name} · ${currentUser.org_unit_name}`}</Card.Description>
+								</div>
+							</div>
+							<div class="profile-panel-actions">
+								{#if profileUser}
+									<Badge variant="secondary">{roleListLabel(profileUser.access_role, profileUser.access_roles)}</Badge>
+									<Badge variant="outline">{profileUser.profile_source === 'SSO_WHOAMI' ? 'SSO · whoami' : profileUser.auth_source === 'SSO' ? 'SSO' : 'Demo lokal'}</Badge>
+								{/if}
+								<Button variant="outline" disabled={profileLoading} onclick={() => void refreshProfile()}>{profileLoading ? 'Memuat…' : 'Perbarui profil'}</Button>
+							</div>
+						</Card.Header>
+
+						<Card.Content class="profile-panel-content">
+							{#if profileError}
+								<p class="profile-error" role="alert">{profileError}</p>
+							{/if}
+
+							{#if profileLoading}
+								<div class="profile-loading" role="status">Memuat data profil…</div>
+							{:else if profileUser}
+								<dl class="profile-facts">
+									<div><dt>ID pegawai</dt><dd>{profileUser.employee_id}</dd></div>
+									<div><dt>Nama</dt><dd>{profileUser.display_name}</dd></div>
+									<div><dt>Jabatan</dt><dd>{profileUser.position_name}</dd></div>
+									<div><dt>Unit kerja</dt><dd>{profileUser.org_unit_name}</dd></div>
+									{#if profileUser.branch_name}<div><dt>Kantor / cabang</dt><dd>{profileUser.branch_name}</dd></div>{/if}
+									{#if profileUser.level}<div><dt>Level</dt><dd>{profileUser.level}</dd></div>{/if}
+									{#if profileUser.group_jabatan}<div><dt>Kelompok jabatan</dt><dd>{profileUser.group_jabatan}</dd></div>{/if}
+									{#if profileUser.email}<div><dt>Email</dt><dd>{profileUser.email}</dd></div>{/if}
+									{#if profileUser.telp}<div><dt>Telepon</dt><dd>{profileUser.telp}</dd></div>{/if}
+								</dl>
+							{:else}
+								<div class="profile-loading" role="status">Profil belum tersedia. Muat ulang untuk mencoba lagi.</div>
+							{/if}
+						</Card.Content>
+					</Card.Root>
 				{/if}
 
 				{#if view === 'overview' && dashboard}
@@ -4005,9 +5471,12 @@
 							<div>
 								<p class="eyebrow">ADMIN KPI / SDM</p>
 								<h2 id="position-version-title">Indikator KPI jabatan</h2>
-								<p class="muted-copy">Atur indikator, target, dan bobot untuk setiap jabatan. Perubahan paket tersimpan sebagai versi baru.</p>
+								<p class="muted-copy">Atur indikator, target, dan bobot dari master jabatan SIMPEG. Perubahan paket tersimpan sebagai versi baru.</p>
 							</div>
-							<Button variant="outline" size="sm" disabled={positionKpiSettingsLoading} onclick={() => void loadPositionKpiSettings()}>{positionKpiSettingsLoading ? 'Memuat…' : 'Muat ulang'}</Button>
+							<div class="position-version-heading-actions">
+				<Button variant="outline" size="sm" onclick={downloadPositionKpiTemplate}><FileDown size={15} aria-hidden="true" />Unduh panduan + template Excel</Button>
+								<Button variant="outline" size="sm" disabled={positionKpiSettingsLoading} onclick={() => void loadPositionKpiSettings()}>{positionKpiSettingsLoading ? 'Memuat…' : 'Muat ulang'}</Button>
+							</div>
 						</header>
 
 						{#if positionKpiSettingsLoading}
@@ -4018,27 +5487,77 @@
 							{@const selectedPositionKpi = selectedPositionKpiSetting()}
 							<div class="position-version-layout">
 								<aside class="position-version-list" aria-label="Pilih jabatan">
-								<div class="position-version-list-heading"><p class="eyebrow">JABATAN ORGANISASI</p><span>{positionKpiSettings.length} jabatan</span></div>
-									{#each positionKpiSettings as position (position.id)}
+								<div class="position-version-list-heading"><div><p class="eyebrow">JABATAN ORGANISASI</p><span>{filteredPositionKpiSettings().length} dari {positionKpiSettings.length} jabatan</span></div></div>
+								<div class="position-version-list-filters">
+									<label class="position-version-search-field" for="position-kpi-search">Cari jabatan atau kode SIMPEG
+										<input id="position-kpi-search" class="text-input" type="search" value={positionKpiSearch} placeholder="Contoh: Kepala Bidang" oninput={(event) => { positionKpiSearch = event.currentTarget.value; updatePositionKpiListFilters(); }} />
+									</label>
+									<div class="position-version-filter-field"><span>Kelompok</span>
+										<Select.Root type="single" value={positionKpiGroupFilter} onValueChange={(value) => { positionKpiGroupFilter = value; updatePositionKpiListFilters(); }}>
+											<Select.Trigger class="position-version-select-trigger" aria-label="Filter kelompok jabatan"><Select.Value placeholder="Semua kelompok" /><ChevronDown size={15} aria-hidden="true" /></Select.Trigger>
+											<Select.Content class="position-version-select-content" sideOffset={5}>
+												<Select.Item class="position-version-select-item" value="ALL" label="Semua kelompok">Semua kelompok</Select.Item>
+												{#each positionKpiGroupOptions() as group (group)}<Select.Item class="position-version-select-item" value={group} label={group}>{group}</Select.Item>{/each}
+												</Select.Content>
+										</Select.Root>
+									</div>
+									<div class="position-version-filter-field"><span>Hak akses</span>
+										<Select.Root type="single" value={positionKpiAccessRoleFilter} onValueChange={(value) => { positionKpiAccessRoleFilter = value; updatePositionKpiListFilters(); }}>
+											<Select.Trigger class="position-version-select-trigger" aria-label="Filter hak akses jabatan"><Select.Value placeholder="Semua hak akses" /><ChevronDown size={15} aria-hidden="true" /></Select.Trigger>
+											<Select.Content class="position-version-select-content" sideOffset={5}>
+												<Select.Item class="position-version-select-item" value="ALL" label="Semua hak akses">Semua hak akses</Select.Item>
+												{#each positionKpiAccessRoleOptions() as role (role)}<Select.Item class="position-version-select-item" value={role} label={role}>{role}</Select.Item>{/each}
+												</Select.Content>
+										</Select.Root>
+									</div>
+									<div class="position-version-filter-field"><span>Paket KPI</span>
+										<Select.Root type="single" value={positionKpiPackageFilter} onValueChange={(value) => { positionKpiPackageFilter = value as PositionKpiPackageFilter; updatePositionKpiListFilters(); }}>
+											<Select.Trigger class="position-version-select-trigger" aria-label="Filter status paket KPI"><Select.Value placeholder="Semua status paket" /><ChevronDown size={15} aria-hidden="true" /></Select.Trigger>
+											<Select.Content class="position-version-select-content" sideOffset={5}>
+												<Select.Item class="position-version-select-item" value="ALL" label="Semua status paket">Semua status paket</Select.Item>
+												<Select.Item class="position-version-select-item" value="CONFIGURED" label="Sudah diatur">Sudah diatur</Select.Item>
+												<Select.Item class="position-version-select-item" value="UNCONFIGURED" label="Belum diatur">Belum diatur</Select.Item>
+											</Select.Content>
+										</Select.Root>
+									</div>
+								</div>
+								<Button variant="ghost" size="sm" class="position-version-filter-reset" disabled={!positionKpiSearch && positionKpiGroupFilter === 'ALL' && positionKpiAccessRoleFilter === 'ALL' && positionKpiPackageFilter === 'ALL'} onclick={clearPositionKpiListFilters}>Bersihkan filter</Button>
+								<div class="position-version-list-items">
+									{#each visiblePositionKpiSettings() as position (position.id)}
 										{@const activeVersion = activePositionKpiVersion(position)}
+										{@const latestVersion = latestPositionKpiVersion(position)}
 										<button type="button" class="position-version-list-item" class:selected={selectedPositionKpiId === position.id} aria-pressed={selectedPositionKpiId === position.id} onclick={() => selectPositionKpiSetting(position.id)}>
 											<strong>{position.name}</strong>
-											<small>{position.group_name} · {position.access_role}</small>
-											<span>{activeVersion ? `V${activeVersion.version} aktif · ${activeVersion.items.length} indikator` : 'Belum ada paket KPI'}</span>
+							<small>{position.simpeg_code ? `Kode SIMPEG ${position.simpeg_code} · ` : ''}{position.group_name} · {position.access_role}</small>
+											<span>{activeVersion ? `V${activeVersion.version} aktif · ${activeVersion.items.length} indikator` : latestVersion ? `V${latestVersion.version} ${latestVersion.status === 'DRAFT' ? 'draf' : 'arsip'} · ${latestVersion.items.length} indikator` : 'Belum ada paket KPI'}</span>
 										</button>
 									{/each}
+									{#if filteredPositionKpiSettings().length === 0}
+										<div class="position-version-empty position-version-filter-empty" role="status"><strong>Tidak ada jabatan yang cocok</strong><p>Coba ubah kata kunci atau filter.</p></div>
+									{/if}
+								</div>
+								<footer class="position-version-pagination">
+									<span>Menampilkan {positionKpiPageStart()}-{positionKpiPageEnd()} dari {filteredPositionKpiSettings().length}</span>
+									<div>
+										<Button variant="outline" size="sm" aria-label="Halaman sebelumnya" disabled={positionKpiPage <= 1} onclick={() => changePositionKpiPage(positionKpiPage - 1)}><ChevronLeft size={15} aria-hidden="true" /></Button>
+										<span>Halaman {positionKpiPage} / {positionKpiPageCount()}</span>
+										<Button variant="outline" size="sm" aria-label="Halaman berikutnya" disabled={positionKpiPage >= positionKpiPageCount()} onclick={() => changePositionKpiPage(positionKpiPage + 1)}><ChevronRight size={15} aria-hidden="true" /></Button>
+									</div>
+								</footer>
 								</aside>
 
 								{#if selectedPositionKpi}
 									{@const activeVersion = activePositionKpiVersion(selectedPositionKpi)}
+									{@const latestVersion = latestPositionKpiVersion(selectedPositionKpi)}
+								{@const exportVersion = positionKpiExportVersion(selectedPositionKpi)}
 									<article class="position-version-detail">
 										<header class="position-version-detail-heading">
 											<div><p class="eyebrow">{selectedPositionKpi.group_name} · {selectedPositionKpi.access_role}</p><h3>{selectedPositionKpi.name}</h3><p class="muted-copy">Self-assignment pada periode yang dibuka memakai versi yang sudah dikunci untuk periode tersebut.</p></div>
-											<Badge variant={activeVersion ? 'secondary' : 'outline'}>{activeVersion ? `V${activeVersion.version} · Aktif` : 'Belum diatur'}</Badge>
+										<div class="position-version-detail-tools"><Badge variant={activeVersion ? 'secondary' : 'outline'}>{activeVersion ? `V${activeVersion.version} · Aktif` : latestVersion ? `V${latestVersion.version} · ${latestVersion.status === 'DRAFT' ? 'Draf' : 'Arsip'}` : 'Belum diatur'}</Badge><Button variant="outline" size="sm" disabled={!exportVersion || exportVersion.items.length === 0} onclick={exportPositionKpiIndicators}><FileDown size={15} aria-hidden="true" />Ekspor indikator</Button></div>
 										</header>
 
 										<section class="position-version-editor" aria-label="Edit indikator paket aktif">
-											<div class="position-version-editor-heading"><div><p class="eyebrow">PAKET KPI</p><h4>{activeVersion ? `Versi V${activeVersion.version}` : 'Paket pertama'}</h4></div><span>{positionKpiDraftItems.length} indikator</span></div>
+											<div class="position-version-editor-heading"><div><p class="eyebrow">PAKET KPI</p><h4>{activeVersion ? `Versi V${activeVersion.version}` : latestVersion ? `${latestVersion.status === 'DRAFT' ? 'Draf' : 'Arsip'} V${latestVersion.version}` : 'Paket pertama'}</h4></div><span>{positionKpiDraftItems.length} indikator</span></div>
 											{#if positionKpiDraftItems.length === 0}<div class="position-version-empty"><strong>Belum ada indikator</strong><p>Tambahkan indikator untuk membuat paket V1 bagi jabatan ini.</p></div>{/if}
 											<div class="position-version-items">
 												{#each positionKpiDraftItems as item, index (item.client_id)}
@@ -4052,13 +5571,15 @@
 															<label>Satuan<input class="text-input" value={item.unit} maxlength="40" oninput={(event) => updatePositionKpiDraftItem(item.client_id, 'unit', event.currentTarget.value)} /></label>
 															<label>Bobot (%)<input class="text-input" type="number" min="0.01" max="100" step="0.01" value={item.weight_percent} oninput={(event) => updatePositionKpiDraftItem(item.client_id, 'weight_percent', event.currentTarget.value)} /></label>
 														</div>
-														<label class="position-version-description">Keterangan indikator<textarea class="text-input textarea-input" rows="2" maxlength="3000" value={item.definition} oninput={(event) => updatePositionKpiDraftItem(item.client_id, 'definition', event.currentTarget.value)}></textarea></label>
+										<label class="position-version-description">Keterangan indikator<textarea class="text-input textarea-input" rows="2" maxlength="3000" value={item.definition} oninput={(event) => updatePositionKpiDraftItem(item.client_id, 'definition', event.currentTarget.value)}></textarea></label>
+										<label class="position-version-description">Sumber data<textarea class="text-input textarea-input" rows="2" maxlength="3000" value={item.source_note} oninput={(event) => updatePositionKpiDraftItem(item.client_id, 'source_note', event.currentTarget.value)}></textarea></label>
+										<label class="position-version-description">Catatan penerapan<textarea class="text-input textarea-input" rows="2" maxlength="3000" value={item.application_note} oninput={(event) => updatePositionKpiDraftItem(item.client_id, 'application_note', event.currentTarget.value)}></textarea></label>
 													</article>
 												{/each}
 											</div>
 											<div class="position-version-add"><Button type="button" variant="outline" size="sm" disabled={positionKpiSettingsBusy} onclick={addPositionKpiDraftItem}>Tambah indikator</Button><span>Total bobot <strong class:assignment-total-valid={Math.abs(positionKpiWeightTotal() - 100) < 0.011}>{formatNumber(positionKpiWeightTotal(), 2)}%</strong> dari 100%</span></div>
 											{#if positionKpiSaveBlockedReason()}<p class="position-version-validation" role="status">{positionKpiSaveBlockedReason()}</p>{/if}
-										<div class="position-version-save"><p>{activeVersion ? `Simpan perubahan akan membuat V${activeVersion.version + 1}. Periode yang sudah dibuka tetap memakai versi terkunci; versi lama tetap tersimpan.` : 'Simpan paket pertama sebagai V1.'}</p><Button disabled={positionKpiSettingsBusy || Boolean(positionKpiSaveBlockedReason())} onclick={() => void savePositionKpiSettings()}>{positionKpiSettingsBusy ? 'Menyimpan…' : activeVersion ? `Simpan sebagai V${activeVersion.version + 1}` : 'Simpan paket V1'}</Button></div>
+							<div class="position-version-save"><p>{activeVersion ? `Simpan perubahan akan membuat V${activeVersion.version + 1}. Periode yang sudah dibuka tetap memakai versi terkunci; versi lama tetap tersimpan.` : latestVersion?.status === 'DRAFT' ? `Simpan dan aktifkan draf ini sebagai V${latestVersion.version}.` : latestVersion ? `Simpan paket baru sebagai V${latestVersion.version + 1}.` : 'Simpan paket pertama sebagai V1.'}</p><Button disabled={positionKpiSettingsBusy || Boolean(positionKpiSaveBlockedReason())} onclick={() => void savePositionKpiSettings()}>{positionKpiSettingsBusy ? 'Menyimpan…' : activeVersion ? `Simpan sebagai V${activeVersion.version + 1}` : latestVersion?.status === 'DRAFT' ? `Aktifkan sebagai V${latestVersion.version}` : latestVersion ? `Simpan sebagai V${latestVersion.version + 1}` : 'Simpan paket V1'}</Button></div>
 										</section>
 
 										<details class="position-version-history">
@@ -4280,9 +5801,9 @@
 							<div>
 								<p class="eyebrow">ADMIN KPI / SDM</p>
 								<h2 id="catalog-title">Katalog KPI dan target</h2>
-								<p class="muted-copy">Kelola indikator yang boleh dipilih staf pada jalur Pemasaran dan Operasional.</p>
+								<p class="muted-copy">Tinjau usulan indikator per jabatan pada jalur Bisnis dan Non-bisnis.</p>
 							</div>
-							<div class="catalog-demo-note"><strong>KCU Utama</strong><span>Perubahan hanya tersimpan di browser.</span></div>
+							<div class="catalog-demo-note"><strong>96 usulan dari workbook</strong><span>Seluruh target dan bobot usulan berstatus draf.</span></div>
 						</div>
 
 						<div class="catalog-summary" aria-label="Ringkasan katalog KPI">
@@ -4293,6 +5814,7 @@
 
 						<div class="catalog-toolbar" aria-label="Filter katalog KPI">
 							<label>Jalur<select class="text-input" bind:value={catalogTrackFilter}><option value="ALL">Semua jalur</option><option value="BUSINESS">Pemasaran / Bisnis</option><option value="NON_BUSINESS">Operasional / Non-bisnis</option></select></label>
+							<label>Jabatan<select class="text-input" bind:value={catalogPositionFilter}><option value="ALL">Semua jabatan</option>{#each catalogPositionNames() as positionName (positionName)}<option value={positionName}>{positionName}</option>{/each}</select></label>
 							<label>Status<select class="text-input" bind:value={catalogStateFilter}><option value="ALL">Semua status</option><option value="ACTIVE">Aktif</option><option value="DRAFT">Draft</option></select></label>
 							<div class="catalog-visible-count"><span>Menampilkan</span><strong>{visibleCatalogItems().length} indikator</strong></div>
 						</div>
@@ -4301,13 +5823,16 @@
 							<section class="catalog-list-panel" aria-labelledby="catalog-list-title">
 								<div class="catalog-section-heading"><div><p class="eyebrow">KATALOG KPI</p><h3 id="catalog-list-title">Indikator tersedia</h3></div><span>Target dan bobot contoh</span></div>
 								{#if visibleCatalogItems().length === 0}
-									<div class="catalog-empty" role="status"><strong>Tidak ada indikator sesuai filter</strong><p>Ganti jalur atau status untuk melihat indikator lain.</p></div>
+									<div class="catalog-empty" role="status"><strong>Tidak ada indikator sesuai filter</strong><p>Ganti jalur, jabatan, atau status untuk melihat indikator lain.</p></div>
 								{:else}
 									<div class="catalog-items">
 										{#each visibleCatalogItems() as item (item.id)}
 											<article class="catalog-item">
-												<div class="catalog-item-heading"><div><span class="catalog-item-code">{item.code} / {item.group}</span><h4>{item.name}</h4><p>{catalogTrackLabel(item.track)} / {catalogTypeLabel(item.type)}</p></div><span class={'catalog-state catalog-state-' + item.state.toLowerCase()}>{catalogStateLabel(item.state)}</span></div>
+								<div class="catalog-item-heading"><div><span class="catalog-item-code">{item.code} / {item.group}</span><h4>{item.name}</h4><p>{item.positionName ? item.positionName + ' · ' : ''}{catalogTrackLabel(item.track)} / {catalogTypeLabel(item.type)}</p></div><span class={'catalog-state catalog-state-' + item.state.toLowerCase()}>{catalogStateLabel(item.state)}</span></div>
+								{#if item.definition}<p class="catalog-item-description">{item.definition}</p>{/if}
+								{#if item.scoringFormula}<p class="catalog-item-formula">Rumus usulan: {item.scoringFormula}</p>{/if}
 												<div class="catalog-item-facts"><div><span>Target</span><strong>{formatNumber(item.target, 2)} {item.unit}</strong></div><div><span>Bobot</span><strong>{formatNumber(item.weight * 100, 2)}%</strong></div><div><span>Sumber data</span><strong>{item.dataSource}</strong></div></div>
+								{#if item.targetNote}<small class="catalog-item-target-note">Keterangan target: {item.targetNote}</small>{/if}
 											</article>
 										{/each}
 									</div>
@@ -4319,14 +5844,14 @@
 								<label class="catalog-field">Jalur<select class="text-input" bind:value={catalogFormTrack}><option value="BUSINESS">Pemasaran / Bisnis</option><option value="NON_BUSINESS">Operasional / Non-bisnis</option></select></label>
 								<div class="catalog-field-grid"><label class="catalog-field">Kode <span class="catalog-optional">Opsional</span><input class="text-input" bind:value={catalogFormCode} placeholder="Contoh: KPI-P-05" /></label><label class="catalog-field">Kelompok<input class="text-input" bind:value={catalogFormGroup} placeholder="Contoh: Dana" required /></label></div>
 								<label class="catalog-field">Nama indikator<input class="text-input" bind:value={catalogFormName} placeholder="Contoh: Aktivitas layanan nasabah" required /></label>
-								<div class="catalog-field-grid"><label class="catalog-field">Tipe<select class="text-input" bind:value={catalogFormType}><option value="Q">Kuantitatif</option><option value="N">Numerik durasi</option><option value="L">Batas maksimum</option><option value="Z">Zero tolerance</option></select></label><label class="catalog-field">Unit<input class="text-input" bind:value={catalogFormUnit} placeholder="%, rekening, menit" required /></label></div>
+								<div class="catalog-field-grid"><label class="catalog-field">Tipe<select class="text-input" bind:value={catalogFormType}><option value="A">Akumulasi</option><option value="Q">Kuantitatif</option><option value="N">Numerik durasi</option><option value="L">Batas maksimum</option><option value="Z">Zero tolerance</option></select></label><label class="catalog-field">Unit<input class="text-input" bind:value={catalogFormUnit} placeholder="%, rekening, menit" required /></label></div>
 								<div class="catalog-field-grid"><label class="catalog-field">Target<input class="text-input" type="number" min={catalogFormType === 'Z' ? 0 : 0.01} max={['Q', 'L'].includes(catalogFormType) ? 100 : undefined} step="any" bind:value={catalogFormTarget} placeholder="100" required /></label><label class="catalog-field">Bobot (%)<input class="text-input" type="number" min="0.01" max="100" step="0.01" bind:value={catalogFormWeight} placeholder="20" required /></label></div>
 								<label class="catalog-field">Sumber data<input class="text-input" bind:value={catalogFormSource} placeholder="Contoh: Rekap sistem operasional" required /></label>
 								<label class="catalog-field">State awal<select class="text-input" bind:value={catalogFormState}><option value="DRAFT">Draft</option><option value="ACTIVE">Aktif</option></select></label>
 								<div class="catalog-form-footer"><p><strong>Belum tersambung API</strong><span>Perubahan belum disimpan ke server.</span></p><Button type="submit">Simpan indikator</Button></div>
 							</form>
 						</div>
-						<p class="catalog-footnote">Katalog aktif menjadi sumber self-assignment. Target dan bobot di layar ini masih contoh desain, belum menjadi kebijakan KPI resmi.</p>
+						<p class="catalog-footnote">Katalog workbook masih draf dan belum dipakai untuk self-assessment. Rumus A di workbook membatasi skor sampai 120, sementara kalkulator Tera saat ini membatasi skor sampai 100.</p>
 					</section>
 				{/if}
 
@@ -4389,6 +5914,172 @@
 							{/if}
 						</section>
 							<p class="monitoring-footnote">Ringkasan ini menampilkan progres penilaian di KCU Utama.</p>
+					</section>
+				{/if}
+
+				{#if view === 'performanceSummary' && canViewPerformanceSummary()}
+					<section class="performance-summary-page" aria-labelledby="performance-summary-title">
+						<header class="performance-summary-heading">
+							<div>
+								<p class="eyebrow">PIMPINAN · RINGKASAN PENILAIAN</p>
+								<h2 id="performance-summary-title">Ringkasan Kinerja</h2>
+								<p class="muted-copy">Hanya hasil berstatus final yang dihitung dalam statistik. Cakupan: {performanceSummary?.scope_label ?? 'memuat...'}{#if performanceSummaryUsingDemo}<Badge variant="outline" class="performance-summary-demo-badge">Data contoh</Badge>{/if}</p>
+							</div>
+						</header>
+
+						<form class="performance-summary-filters" aria-label="Filter ringkasan kinerja" onsubmit={applyPerformanceSummaryFilters}>
+							<div class="performance-summary-filter-field"><span>Periode</span>
+								<Select.Root type="single" bind:value={performanceSummaryFilter.cycle_id}>
+									<Select.Trigger class="performance-summary-select-trigger" aria-label="Periode">
+										<Select.Value placeholder="Pilih periode" />
+										<ChevronDown size={18} strokeWidth={1.8} aria-hidden="true" />
+									</Select.Trigger>
+									<Select.Content class="performance-summary-select-content" sideOffset={6}>
+										<Select.Item class="performance-summary-select-item" value={performanceSummaryLatestOption} label="Periode terbaru">Periode terbaru</Select.Item>
+										{#each performanceSummary?.filters.cycles ?? [] as cycle (cycle.id)}
+											<Select.Item class="performance-summary-select-item" value={cycle.id} label={cycle.name}>{cycle.name}</Select.Item>
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<div class="performance-summary-filter-field"><span>Wilayah</span>
+								<Select.Root type="single" bind:value={performanceSummaryFilter.region_id}>
+									<Select.Trigger class="performance-summary-select-trigger" aria-label="Wilayah">
+										<Select.Value placeholder="Semua" />
+										<ChevronDown size={18} strokeWidth={1.8} aria-hidden="true" />
+									</Select.Trigger>
+									<Select.Content class="performance-summary-select-content" sideOffset={6}>
+										<Select.Item class="performance-summary-select-item" value={performanceSummaryAllOption} label="Semua">Semua</Select.Item>
+										{#each performanceSummary?.filters.regions ?? [] as region (region.id)}
+											<Select.Item class="performance-summary-select-item" value={region.id} label={region.name}>{region.name}</Select.Item>
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<div class="performance-summary-filter-field"><span>Kantor</span>
+								<Select.Root type="single" bind:value={performanceSummaryFilter.office_id}>
+									<Select.Trigger class="performance-summary-select-trigger" aria-label="Kantor">
+										<Select.Value placeholder="Semua" />
+										<ChevronDown size={18} strokeWidth={1.8} aria-hidden="true" />
+									</Select.Trigger>
+									<Select.Content class="performance-summary-select-content" sideOffset={6}>
+										<Select.Item class="performance-summary-select-item" value={performanceSummaryAllOption} label="Semua">Semua</Select.Item>
+										{#each performanceSummary?.filters.offices ?? [] as office (office.id)}
+											<Select.Item class="performance-summary-select-item" value={office.id} label={office.name}>{office.name}</Select.Item>
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<div class="performance-summary-filter-field"><span>Jabatan</span>
+								<Select.Root type="single" bind:value={performanceSummaryFilter.position_id}>
+									<Select.Trigger class="performance-summary-select-trigger" aria-label="Jabatan">
+										<Select.Value placeholder="Semua" />
+										<ChevronDown size={18} strokeWidth={1.8} aria-hidden="true" />
+									</Select.Trigger>
+									<Select.Content class="performance-summary-select-content" sideOffset={6}>
+										<Select.Item class="performance-summary-select-item" value={performanceSummaryAllOption} label="Semua">Semua</Select.Item>
+										{#each performanceSummary?.filters.positions ?? [] as position (position.id)}
+											<Select.Item class="performance-summary-select-item" value={position.id} label={position.name}>{position.name}</Select.Item>
+										{/each}
+									</Select.Content>
+								</Select.Root>
+							</div>
+							<Button type="submit" size="icon-lg" class="performance-summary-filter-submit" disabled={performanceSummaryLoading} aria-label="Terapkan filter ringkasan" title="Terapkan filter">
+								<Filter size={18} strokeWidth={1.8} aria-hidden="true" />
+							</Button>
+						</form>
+
+						{#if performanceSummaryLoading && !performanceSummary}
+							<Card.Root class="performance-summary-state" role="status"><Card.Content>Memuat ringkasan penilaian...</Card.Content></Card.Root>
+						{:else if performanceSummaryFailed}
+							<Card.Root class="performance-summary-state" role="alert"><Card.Content><strong>Ringkasan belum dapat dimuat</strong><p>Periksa koneksi, lalu coba muat ulang.</p><Button variant="outline" size="sm" onclick={() => void loadPerformanceSummary()}>Muat ulang</Button></Card.Content></Card.Root>
+						{:else if performanceSummary}
+							<Card.Root class="performance-summary-hero" aria-label="Ringkasan periode">
+								<Card.Content>
+									<div class="performance-summary-hero-heading">
+										<div><p class="eyebrow">{performanceSummary.summary.cycle?.name ?? 'BELUM ADA PERIODE'}</p><h3>Rata-rata nilai akhir {formatNumber(performanceSummary.summary.average_final_score, 2)}</h3><p>{performanceSummary.summary.final_count} dari {performanceSummary.summary.total_count} pegawai final{#if performanceSummary.summary.in_progress_count > 0 || performanceSummary.summary.unscored_final_count > 0}<Badge variant="outline" class="performance-summary-incomplete">≈ penilaian belum lengkap</Badge>{/if}</p></div>
+										<div class="performance-summary-standard"><strong>{formatNumber(performanceSummary.summary.standard_percent, 0)}%</strong><span>≥ baik</span></div>
+									</div>
+									<div class="performance-summary-stats">
+										<div><span>Final / wajib</span><strong>{performanceSummary.summary.final_count}/{performanceSummary.summary.total_count}</strong><small>pegawai dinilai</small></div>
+										<div><span>Rata-rata</span><strong>{formatNumber(performanceSummary.summary.average_final_score, 2)}</strong><small>nilai akhir final</small></div>
+										<div><span>Memenuhi standar</span><strong>{formatNumber(performanceSummary.summary.standard_percent, 0)}%</strong><small>grade A atau B</small></div>
+										<div><span>Masih diproses</span><strong>{performanceSummary.summary.in_progress_count}</strong><small>belum berstatus final</small></div>
+									</div>
+								</Card.Content>
+							</Card.Root>
+
+							<div class="performance-summary-grid">
+								<Card.Root class="performance-summary-card performance-summary-trend">
+									<Card.Header><Card.Title>Tren rata-rata nilai akhir (triwulan)</Card.Title></Card.Header>
+									<Card.Content>
+										{#if performanceSummary.trend.length === 0}
+											<p class="performance-summary-empty">Belum ada nilai final untuk ditampilkan pada tren.</p>
+										{:else}
+											<div class="performance-trend-chart">
+												<svg viewBox="0 0 640 280" role="img" aria-label="Grafik tren rata-rata nilai akhir per periode">
+													{#each performanceTrendTicks() as tick, index (`tick-${index}`)}
+														<line x1="58" x2="620" y1={tick.y} y2={tick.y} class="performance-chart-gridline" />
+														<text x="48" y={tick.y + 4} text-anchor="end" class="performance-chart-axis-label">{formatNumber(tick.value, 1)}</text>
+													{/each}
+													{#if performanceSummary.trend.length > 1}<polyline points={performanceTrendLine()} class="performance-trend-line" />{/if}
+													{#each performanceTrendPoints() as point, index (`${point.name}-${index}`)}
+													<circle cx={point.x} cy={point.y} r="6" class="performance-trend-point"><title>{point.name}: {formatNumber(point.value, 2)} dari {point.count} hasil final</title></circle>
+														<text x={point.x} y="260" text-anchor="middle" class="performance-chart-period">{point.name}</text>
+													{/each}
+												</svg>
+											</div>
+										<div class="performance-summary-table-wrap"><table class="performance-summary-table"><thead><tr><th>Periode</th><th>Rata-rata</th><th>Final</th><th>% standar</th></tr></thead><tbody>{#each performanceSummary.trend as row (row.cycle_id)}<tr><td>{row.period_name}</td><td>{formatNumber(row.average_final_score, 2)}</td><td>{row.final_count}</td><td>{formatNumber(row.standard_percent, 0)}%</td></tr>{/each}</tbody></table></div>
+										{/if}
+									</Card.Content>
+								</Card.Root>
+
+								<Card.Root class="performance-summary-card performance-summary-grades">
+									<Card.Header><Card.Title>Distribusi predikat (final)</Card.Title></Card.Header>
+									<Card.Content>
+										<div class="performance-grade-chart" role="img" aria-label="Distribusi grade nilai final">
+											<svg viewBox="0 0 640 300" aria-hidden="true">
+												{#each performanceGradeTicks() as tick (`grade-tick-${tick.value}`)}
+													<line x1="58" x2="620" y1={tick.y} y2={tick.y} class="performance-chart-gridline" />
+													<text x="46" y={tick.y + 4} text-anchor="end" class="performance-chart-axis-label">{tick.value}</text>
+												{/each}
+												<line x1="58" x2="620" y1="252" y2="252" class="performance-chart-axis" />
+												{#each performanceSummary.grades as grade, index (grade.grade)}
+													{@const barHeight = (grade.count / maximumGradeCount()) * 224}
+													{@const barX = 118 + index * 111}
+													<rect x={barX} y={252 - barHeight} width="48" height={barHeight} rx="7" class="performance-grade-bar" />
+													<text x={barX + 24} y="276" text-anchor="middle" class="performance-chart-period">{grade.grade} {grade.label}</text>
+											{/each}
+										</svg>
+										</div>
+										<ul class="performance-grade-list">{#each performanceSummary.grades as grade (grade.grade)}<li><span>{grade.grade} — {grade.label}</span><strong>{grade.count}</strong></li>{/each}</ul>
+									</Card.Content>
+								</Card.Root>
+
+								<Card.Root class="performance-summary-card performance-summary-offices">
+									<Card.Header><Card.Title>Ringkasan lintas kantor</Card.Title></Card.Header>
+									<Card.Content>
+										{#if performanceSummary.offices.length === 0}
+											<p class="performance-summary-empty">Belum ada kontrak pada periode dan cakupan ini.</p>
+										{:else}
+										<div class="performance-summary-table-wrap"><table class="performance-summary-table"><thead><tr><th>Kantor</th><th>Final / total</th><th>Rata-rata</th></tr></thead><tbody>{#each performanceSummary.offices as office (office.id)}<tr><td>{office.name}</td><td>{office.final_count}/{office.total_count}</td><td>{formatNumber(office.average_final_score, 2)}</td></tr>{/each}</tbody></table></div>
+										{/if}
+									</Card.Content>
+								</Card.Root>
+
+								<Card.Root class="performance-summary-card performance-summary-under-target">
+									<Card.Header><Card.Title>Indikator paling sering di bawah target</Card.Title></Card.Header>
+									<Card.Content>
+										{#if performanceSummary.under_target.length === 0}
+											<p class="performance-summary-empty">Belum ada indikator di bawah target pada penilaian final.</p>
+										{:else}
+										<ul class="performance-under-target-list">{#each performanceSummary.under_target as indicator (`${indicator.code}-${indicator.position_name}`)}<li><div><strong>{indicator.name} ({indicator.position_name})</strong><small>{indicator.code}</small></div><span>{indicator.below_count}/{indicator.total_count}{indicator.penalty_count > 0 ? ` · ${indicator.penalty_count} penalti` : ''}</span></li>{/each}</ul>
+										<p class="performance-summary-footnote">Dibandingkan hanya dalam keluarga template yang sama (definisi &amp; skala sebanding).</p>
+										{/if}
+									</Card.Content>
+								</Card.Root>
+							</div>
+						{/if}
 					</section>
 				{/if}
 
@@ -4542,8 +6233,8 @@
 									<div class="period-comparison-card-heading"><div><p class="eyebrow">PERIODE {index === 0 ? 'A' : 'B'}</p><h3>{comparisonPeriodFor(periodId)?.name ?? 'Periode belum tersedia'}</h3><span>{comparisonPeriodFor(periodId) ? `${periodDateLabel(comparisonPeriodFor(periodId)?.startsAt ?? '')} - ${periodDateLabel(comparisonPeriodFor(periodId)?.endsAt ?? '')}` : 'Belum ada ringkasan'}</span></div>{#if comparisonPeriodFor(periodId)}<span class={'period-status-chip period-status-' + (comparisonPeriodFor(periodId)?.status ?? 'DRAFT').toLowerCase()}>{periodStatusNames[comparisonPeriodFor(periodId)?.status ?? 'DRAFT']}</span>{/if}</div>
 									{#if comparisonSummaryFor(periodId)}
 							<div class="period-comparison-total"><span>Total kontrak</span><strong>{comparisonSummaryFor(periodId)?.totalContracts}</strong><small>Ringkasan pada periode ini</small></div>
-										<div class="period-comparison-section"><div class="period-comparison-section-heading"><h4>Distribusi status</h4><span>Kontrak</span></div><div class="period-comparison-status-list">{#each ['DRAFT', 'SUBMITTED', 'REVISION', 'VERIFIED', 'FINAL'] as status}<div><span><i class={'monitoring-status-dot monitoring-status-' + status.toLowerCase()}></i>{statusNames[status]}</span><strong>{comparisonStatusCount(periodId, status as MonitoringStatus)}</strong><Button class="period-comparison-action" variant="outline" size="sm" onclick={() => openMonitoringDrilldown(periodId, status as MonitoringStatus)}>Lihat kontrak</Button></div>{/each}</div></div>
-										<div class="period-comparison-section"><div class="period-comparison-section-heading"><h4>Final per jalur</h4><span>{comparisonStatusCount(periodId, 'FINAL')} total</span></div><div class="period-comparison-final-list"><div><span>Pemasaran / Bisnis</span><strong>{comparisonFinalCount(periodId, 'BUSINESS')}</strong><Button class="period-comparison-action" variant="outline" size="sm" onclick={() => openMonitoringDrilldown(periodId, 'FINAL', 'BUSINESS')}>Lihat kontrak</Button></div><div><span>Operasional / Non-bisnis</span><strong>{comparisonFinalCount(periodId, 'NON_BUSINESS')}</strong><Button class="period-comparison-action" variant="outline" size="sm" onclick={() => openMonitoringDrilldown(periodId, 'FINAL', 'NON_BUSINESS')}>Lihat kontrak</Button></div></div></div>
+										<div class="period-comparison-section"><div class="period-comparison-section-heading"><h4>Distribusi status</h4><span>Kontrak</span></div><div class="period-comparison-status-list">{#each ['DRAFT', 'SUBMITTED', 'REVISION', 'VERIFIED', 'FINAL'] as status}<div><span><i class={'monitoring-status-dot monitoring-status-' + status.toLowerCase()}></i>{statusNames[status]}</span><strong>{comparisonStatusCount(periodId, status as MonitoringStatus)}</strong>{#if canViewMonitoring()}<Button class="period-comparison-action" variant="outline" size="sm" onclick={() => openMonitoringDrilldown(periodId, status as MonitoringStatus)}>Lihat kontrak</Button>{/if}</div>{/each}</div></div>
+										<div class="period-comparison-section"><div class="period-comparison-section-heading"><h4>Final per jalur</h4><span>{comparisonStatusCount(periodId, 'FINAL')} total</span></div><div class="period-comparison-final-list"><div><span>Pemasaran / Bisnis</span><strong>{comparisonFinalCount(periodId, 'BUSINESS')}</strong>{#if canViewMonitoring()}<Button class="period-comparison-action" variant="outline" size="sm" onclick={() => openMonitoringDrilldown(periodId, 'FINAL', 'BUSINESS')}>Lihat kontrak</Button>{/if}</div><div><span>Operasional / Non-bisnis</span><strong>{comparisonFinalCount(periodId, 'NON_BUSINESS')}</strong>{#if canViewMonitoring()}<Button class="period-comparison-action" variant="outline" size="sm" onclick={() => openMonitoringDrilldown(periodId, 'FINAL', 'NON_BUSINESS')}>Lihat kontrak</Button>{/if}</div></div></div>
 									{:else}
 										<div class="period-comparison-empty"><strong>Belum ada snapshot perbandingan</strong><p>Periode ini tersedia pada katalog periode, tetapi belum memiliki ringkasan.</p></div>
 									{/if}
@@ -4555,6 +6246,38 @@
 							<section class="period-comparison-delta" aria-labelledby="period-comparison-delta-title"><div><p class="eyebrow">PERUBAHAN A KE B</p><h3 id="period-comparison-delta-title">Ringkasan pergeseran</h3><p>Angka positif berarti Periode B memiliki jumlah lebih tinggi daripada Periode A.</p></div><div class="period-comparison-delta-grid"><div><span>Total kontrak</span><strong>{comparisonDelta(comparisonPeriodA, comparisonPeriodB, 'total')}</strong></div><div><span>Total final</span><strong>{comparisonDelta(comparisonPeriodA, comparisonPeriodB, 'final')}</strong></div><div><span>Final Pemasaran</span><strong>{comparisonDelta(comparisonPeriodA, comparisonPeriodB, 'businessFinal')}</strong></div><div><span>Final Operasional</span><strong>{comparisonDelta(comparisonPeriodA, comparisonPeriodB, 'nonBusinessFinal')}</strong></div></div></section>
 						{/if}
 						<p class="period-comparison-footnote">Ringkasan ini sintetis untuk prototipe UI. Detail keputusan tetap dibaca dari Monitoring dan Audit trail pada periode yang dipilih.</p>
+					</section>
+				{/if}
+
+				{#if view === 'scoreWeights' && canManageAssignment()}
+					<section class="score-weight-admin" aria-labelledby="score-weight-admin-title">
+						<header class="score-weight-heading">
+							<div>
+								<p class="eyebrow">ADMIN KPI / SDM</p>
+								<h2 id="score-weight-admin-title">Komposisi nilai akhir</h2>
+								<p class="muted-copy">Atur porsi skor KPI jabatan dan penilaian sikap. Total bobot harus 100%.</p>
+							</div>
+							<Button variant="outline" size="sm" disabled={assessmentScoreWeightsLoading || assessmentScoreWeightsBusy} onclick={() => void loadAssessmentScoreWeights()}>{assessmentScoreWeightsLoading ? 'Memuat…' : 'Muat ulang'}</Button>
+						</header>
+
+						{#if assessmentScoreWeightsLoading}
+							<div class="score-weight-empty" role="status">Memuat bobot penilaian…</div>
+						{:else}
+							<form class="score-weight-form" onsubmit={(event) => { event.preventDefault(); void saveAssessmentScoreWeights(); }}>
+								<div class="score-weight-fields">
+									<label for="kpi-score-weight">Bobot KPI (%)
+										<input id="kpi-score-weight" class="text-input" type="number" min="0" max="100" step="1" value={assessmentScoreWeightDraft.kpi_percent} oninput={(event) => (assessmentScoreWeightDraft = { ...assessmentScoreWeightDraft, kpi_percent: event.currentTarget.value })} />
+									</label>
+									<label for="attitude-score-weight">Bobot sikap (%)
+										<input id="attitude-score-weight" class="text-input" type="number" min="0" max="100" step="1" value={assessmentScoreWeightDraft.attitude_percent} oninput={(event) => (assessmentScoreWeightDraft = { ...assessmentScoreWeightDraft, attitude_percent: event.currentTarget.value })} />
+									</label>
+								</div>
+								<div class="score-weight-total"><span>Total bobot</span><strong class:assignment-total-valid={assessmentScoreWeightDraftTotal() === 100}>{assessmentScoreWeightDraftTotal()}%</strong></div>
+								{#if assessmentScoreWeightSaveBlockedReason()}<p class="score-weight-validation" role="status">{assessmentScoreWeightSaveBlockedReason()}</p>{/if}
+								<p class="score-weight-note">Bobot ini berlaku pada perhitungan nilai akhir seluruh periode. Perubahan akan memakai komposisi baru saat nilai dihitung ulang.</p>
+								<div class="score-weight-save"><span>Saat ini: KPI {assessmentScoreWeights.kpi_percent}% + sikap {assessmentScoreWeights.attitude_percent}%</span><Button type="submit" disabled={assessmentScoreWeightsBusy || Boolean(assessmentScoreWeightSaveBlockedReason())}>{assessmentScoreWeightsBusy ? 'Menyimpan…' : 'Simpan bobot'}</Button></div>
+							</form>
+						{/if}
 					</section>
 				{/if}
 
@@ -4653,7 +6376,8 @@
 						</section>
 					</section>
 				{:else if view === 'history'}
-					<section class="history-panel" aria-labelledby="history-title">
+					<section class="history-panel" aria-labelledby={historyDetailMode === 'REPORT' ? undefined : historyDetailMode ? 'history-detail-title' : 'history-title'} aria-label={historyDetailMode === 'REPORT' ? 'Rapor kinerja' : undefined}>
+						{#if !(historyDetailMode && selectedHistory())}
 						<div class="history-heading">
 							<div>
 				<p class="eyebrow">RIWAYAT SAYA</p>
@@ -4672,60 +6396,286 @@
 							<div class="history-layout">
 								<div class="history-list" aria-label="Daftar riwayat penilaian">
 									{#each visibleHistoryEntries() as entry (entry.id)}
-										<button type="button" class="history-entry" class:selected={selectedHistoryId === entry.id} onclick={() => (selectedHistoryId = entry.id)}>
-											<div class="history-entry-heading">
-												<strong>{entry.periodName}</strong>
-												<Badge variant={statusVariant(entry.status)}>{statusNames[entry.status]}</Badge>
-											</div>
-											<span>{entry.cadence} · {formatDate(entry.startsAt)} – {formatDate(entry.endsAt)}</span>
-							<div class="history-entry-meta"><span>Skor {entry.score === null ? 'belum dihitung' : formatNumber(entry.score, 1)}</span><span>{entry.status === 'DRAFT' && entry.submittedDate ? 'Disusun ' + formatDate(entry.submittedDate) : entry.finalDate ? 'Final ' + formatDate(entry.finalDate) : entry.submittedDate ? 'Diajukan ' + formatDate(entry.submittedDate) : 'Belum diajukan'}</span></div>
-										</button>
+						<Card.Root class="history-entry-card" aria-labelledby={'history-entry-title-' + entry.id}>
+							<Card.Header class="history-entry-card-header">
+								<div class="history-entry-copy">
+									<p class="eyebrow">{entry.cadence} · {formatDate(entry.startsAt)} – {formatDate(entry.endsAt)}</p>
+									<Card.Title id={'history-entry-title-' + entry.id} class="history-entry-title">{entry.periodName}</Card.Title>
+									<Card.Description class="history-entry-description">{entry.positionName} · {entry.orgUnitName}</Card.Description>
+								</div>
+								<Badge variant={statusVariant(entry.status)}>{statusNames[entry.status]}</Badge>
+							</Card.Header>
+
+							<Card.Content class="history-entry-content">
+								<ol class="history-stepper" aria-label={'Alur penilaian ' + entry.periodName}>
+									{#each historyStepFlow(entry) as step, index (`${entry.id}-${step.label}`)}
+										<li class={'history-step history-step-' + step.state.toLowerCase()}>
+											<span class="history-step-marker" aria-hidden="true">{step.state === 'DONE' ? '✓' : index + 1}</span>
+											<strong>{step.label}</strong>
+											<small>{step.description}</small>
+										</li>
+									{/each}
+								</ol>
+
+								<div class="history-entry-footer">
+									<div class="history-entry-score">
+										{#if entry.status === 'FINAL' && entry.score !== null}
+											<Badge variant="secondary" class="history-grade-badge">{entry.grade ?? '—'}</Badge>
+											<strong>{formatNumber(entry.score, 2)}</strong>
+											<span>{entry.gradeLabel ?? 'Nilai akhir'}</span>
+										{:else}
+											<span>{entry.score === null ? 'Nilai akhir belum dihitung' : 'Estimasi sementara'}</span>
+											<strong>{entry.score === null ? '—' : formatNumber(entry.score, 2)}</strong>
+										{/if}
+									</div>
+									<div class="history-entry-actions">
+										<Button size="sm" variant="outline" onclick={() => void openHistoryFormInKpiSaya(entry.id)}>Lihat form</Button>
+										{#if entry.status === 'FINAL'}
+											<Button size="sm" onclick={() => void openHistoryDetail(entry.id, 'REPORT')}>Lihat rapor</Button>
+										{/if}
+									</div>
+								</div>
+							</Card.Content>
+						</Card.Root>
 									{/each}
 								</div>
-
-								{#if selectedHistory()}
-									{@const historyEntry = selectedHistory()!}
-									<article class="history-detail" aria-labelledby="history-detail-title">
-										<div class="history-detail-heading">
-											<div><p class="eyebrow">DETAIL PERIODE</p><h3 id="history-detail-title">{selectedHistory()?.periodName}</h3></div>
-											<Badge variant={statusVariant(selectedHistory()?.status ?? 'DRAFT')}>{statusNames[selectedHistory()?.status ?? 'DRAFT']}</Badge>
-										</div>
-										<div class="history-facts">
-						<div><span>Jabatan</span><strong>{currentUser?.position_name ?? 'Jabatan Anda'}</strong></div>
-											<div><span>Rentang</span><strong>{formatDate(selectedHistory()?.startsAt ?? '')} – {formatDate(selectedHistory()?.endsAt ?? '')}</strong></div>
-						<div><span>Skor</span><strong>{selectedHistory()?.score === null ? 'Belum dihitung' : formatNumber(selectedHistory()?.score ?? null, 1)}</strong></div>
-											<div><span>Reviewer</span><strong>{selectedHistory()?.reviewer ?? 'Belum ditetapkan'}</strong></div>
-										</div>
-									{#if historyEntry.review_workflow}
-										<div class="history-review-progress">
-											<strong>Posisi proses penilaian</strong>
-											<div class="reviewer-preview-list">
-												{#each ['P1', 'P2'] as slot}
-													{@const reviewer = historyEntry.review_workflow.reviewer_slots[slot as 'P1' | 'P2']}
-													<div><span>Penilai {slot.slice(1)}</span><strong>{reviewer?.name ?? 'Tidak tersedia'}</strong><small>{reviewer?.position_name ?? ''} {reviewer ? '· ' + reviewerSlotStatus(historyEntry, slot as 'P1' | 'P2') : ''}</small></div>
-												{/each}
-											</div>
-										</div>
-									{/if}
-									{#if historyEntry.review_history?.length}
-										<ol class="assessment-review-history-list history-review-list">
-											{#each historyEntry.review_history as event, index (`${event.reviewer_employee_id}-${event.created_at ?? index}`)}
-												<li><div><strong>{event.reviewer_name}</strong><span>{event.slot ? `Penilai ${event.slot.slice(1)}` : 'Admin'}</span></div><p>{reviewerDecisionLabel(event.decision)} · {event.comment}</p><time>{formatDateTime(event.created_at)}</time></li>
-											{/each}
-										</ol>
-									{/if}
-										<div class="history-readonly-note"><strong>Catatan proses</strong><p>{selectedHistory()?.note}</p></div>
-										<div class="history-items" aria-label="Indikator pada penilaian">
-											<div class="history-items-heading"><span>Indikator</span><span>Target</span><span>Realisasi</span><span>Skor</span></div>
-											{#each selectedHistory()?.items ?? [] as item (item.code)}
-												<div class="history-item-row"><div><strong>{item.name}</strong><small>{item.code} · {item.unit}</small></div><span>{item.target}</span><span>{item.actual}</span><strong>{item.score === null ? '—' : formatNumber(item.score, 1)}</strong></div>
-											{/each}
-										</div>
-						<p class="history-detail-footnote">Detail ini menampilkan snapshot penilaian pada periode tersebut, termasuk posisi proses dan keputusan reviewer.</p>
-									</article>
-								{/if}
 							</div>
 						{/if}
+						{/if}
+
+		{#if historyDetailMode && selectedHistory()}
+			{@const historyEntry = selectedHistory()!}
+			<div class="history-detail-page" class:history-report-page={historyDetailMode === 'REPORT'}>
+				{#if historyDetailMode !== 'REPORT'}<Button class="history-detail-back" size="sm" variant="outline" onclick={closeHistoryDetail}>Kembali ke riwayat</Button>{/if}
+			<Card.Root class={historyDetailMode === 'REPORT' ? 'history-detail history-report-container' : 'history-detail'} role="region" aria-labelledby={historyDetailMode === 'REPORT' ? undefined : 'history-detail-title'} aria-label={historyDetailMode === 'REPORT' ? 'Isi rapor kinerja' : undefined}>
+				{#if historyDetailMode !== 'REPORT'}
+				<Card.Header class="history-detail-heading">
+					<div class="history-detail-copy">
+						<p class="eyebrow">FORMULIR PENILAIAN</p>
+						<Card.Title id="history-detail-title">Detail form {historyEntry.periodName}</Card.Title>
+						<Card.Description>{historyEntry.positionName} · {historyEntry.orgUnitName} · {formatDate(historyEntry.startsAt)} – {formatDate(historyEntry.endsAt)}</Card.Description>
+					</div>
+					<div class="history-detail-actions">
+						<Badge variant={statusVariant(historyEntry.status)}>{statusNames[historyEntry.status]}</Badge>
+					</div>
+				</Card.Header>
+
+								{/if}
+
+				<Card.Content class={historyDetailMode === 'REPORT' ? 'history-detail-content history-report-content' : 'history-detail-content'}>
+					{#if historyDetailLoading}
+						<div class="history-detail-state" role="status">Memuat detail penilaian…</div>
+					{:else if historyDetailError}
+						<div class="history-detail-error" role="alert"><p>{historyDetailError}</p><Button size="sm" variant="outline" onclick={() => void openHistoryDetail(historyEntry.id, historyDetailMode ?? 'FORM')}>Coba lagi</Button></div>
+					{:else if historyDetailContract}
+						{@const detailContract = historyDetailContract}
+						{@const detailScore = detailContract.score}
+						{@const isReport = historyDetailMode === 'REPORT'}
+						{#if isReport}
+							{@const weightedKpi = detailScore?.kpi_score === null || detailScore?.kpi_score === undefined ? null : detailScore.kpi_score * assessmentScoreWeights.kpi_percent / 100}
+							{@const weightedAttitude = detailScore?.behavior_score === null || detailScore?.behavior_score === undefined ? null : detailScore.behavior_score * assessmentScoreWeights.attitude_percent / 100}
+							{@const totalWeight = detailContract.items.reduce((total, item) => total + item.weight, 0)}
+{@const attitudePoints = behaviorCriteria.reduce((total, criterion) => total + (Number(savedBehaviorRating(criterion, detailContract.behavior_evaluation?.ratings)) || 0), 0)}
+{@const attitudeMaximum = behaviorCriteria.reduce((total, criterion) => total + Math.max(...criterion.rubrics.map((rubric) => rubric.score)), 0)}
+{@const penaltyCount = detailContract.items.filter((item) => item.score_type === 'Z' && item.score === 0).length}
+							{@const latestReview = detailContract.review_history?.filter((event) => event.decision === 'FINAL').at(-1) ?? detailContract.review_history?.at(-1)}
+							<article class="history-report-document" aria-label={'Rapor kinerja ' + (detailContract.employee_name ?? 'pegawai')}>
+								<header class="history-report-print-header">
+									<p>RAPOR KINERJA PEGAWAI - {historyEntry.periodName.toUpperCase()}</p>
+									<h2 id="history-report-document-title">{detailContract.employee_name ?? currentUser.display_name}</h2>
+									<span>{detailContract.subject_id} &middot; {detailContract.position_name} &middot; {detailContract.org_unit_name}</span>
+									<small>{historyEntry.periodName} &middot; {formatDate(historyEntry.startsAt)} s.d. {formatDate(historyEntry.endsAt)}</small><small>PT BPR BKK Jateng (Perseroda) | Status: {statusNames[detailContract.status]}</small>
+								</header>
+
+								<Card.Root class="history-report-panel history-report-profile" role="region" aria-labelledby="history-report-profile-title">
+								<Card.Header class="history-report-panel-heading history-report-profile-heading">
+									<Card.Title id="history-report-profile-title">A. PROFIL PEGAWAI &amp; PENILAI PADA PERIODE INI</Card.Title>
+									<div class="history-report-toolbar">
+										<Button variant="outline" onclick={closeHistoryDetail}><History size={16} aria-hidden="true" />Histori</Button>
+										<Button disabled={!historyDetailContract || historyDetailLoading} onclick={exportHistoryReportPdf}><FileDown size={16} aria-hidden="true" />Unduh PDF</Button>
+									</div>
+								</Card.Header>
+								<Card.Content class="history-report-panel-content">
+								<div class="history-report-profile-grid">
+									<div><span>Nama Pegawai</span><strong>{detailContract.employee_name ?? currentUser.display_name}</strong></div>
+									<div><span>Periode</span><strong>{historyEntry.periodName} ({formatDate(historyEntry.startsAt)} - {formatDate(historyEntry.endsAt)})</strong></div>
+									<div><span>NIP / Grade</span><strong>{detailContract.subject_id}{detailContract.subject_id === currentUser.employee_id && currentUser.level ? ' / ' + currentUser.level : ''}</strong></div>
+									<div><span>Atasan Penilai</span><strong>{latestReview?.reviewer_name ?? historyEntry.reviewer ?? 'Belum tersedia'}{latestReview?.reviewer_employee_id ? ' (' + latestReview.reviewer_employee_id + ')' : ''}</strong></div>
+									<div><span>Jabatan</span><strong>{detailContract.position_name ?? 'Belum tersedia'}</strong></div>
+									<div><span>Unit Kerja</span><strong>{detailContract.org_unit_name}</strong></div>
+								</div>
+								</Card.Content>
+								</Card.Root>
+
+							<Card.Root class="history-report-summary" role="region" aria-label="Ringkasan rapor">
+								<Card.Header class="history-report-summary-heading"><Card.Title>B. RINGKASAN NILAI</Card.Title></Card.Header>
+								<Card.Root class="history-report-final">
+									<div class="history-report-final-label"><span>NILAI AKHIR</span></div>
+									<strong class="history-report-final-score">{formatNumber(detailScore?.final_score ?? null, 2)}</strong>
+									<p>{detailScore?.rating_label ?? 'Predikat belum tersedia'}</p>
+									<small>Status: {statusNames[detailContract.status]}</small>
+								</Card.Root>
+								<div class="history-report-score-cards">
+									<Card.Root class="history-report-score-card"><span>SKOR KPI BISNIS</span><strong>{formatNumber(detailScore?.kpi_score ?? null, 2)}</strong><small>Bobot {assessmentScoreWeights.kpi_percent}% = {formatNumber(weightedKpi, 2)}</small></Card.Root>
+									<Card.Root class="history-report-score-card"><span>NILAI SIKAP KERJA</span><strong>{formatNumber(detailScore?.behavior_score ?? null, 2)}</strong><small>{attitudePoints}/{attitudeMaximum} poin; bobot {assessmentScoreWeights.attitude_percent}% = {formatNumber(weightedAttitude, 2)}</small></Card.Root>
+								</div>
+								<Card.Root class="history-report-grade"><span>GRADE &amp; PREDIKAT</span><strong>{detailScore?.rating ?? '-'}</strong><small>{detailScore?.rating_label ?? 'Belum tersedia'}</small><small>Penalti terpicu: {penaltyCount} indikator</small></Card.Root>
+							</Card.Root>
+
+							<Card.Root class="history-report-panel" role="region" aria-labelledby="history-report-kpi-title">
+								<Card.Header class="history-report-panel-heading"><Card.Title id="history-report-kpi-title">C. TARGET, REALISASI &amp; SKOR PER INDIKATOR</Card.Title><span>{detailContract.items.length} indikator</span></Card.Header>
+								<Card.Content class="history-report-panel-content">
+									<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+								<div class="history-report-table-wrap" role="region" aria-label="Tabel target, realisasi, dan skor KPI" tabindex="0">
+										<table class="history-report-table">
+											<thead><tr><th scope="col">Indikator</th><th scope="col">Bobot</th><th scope="col">Target</th><th scope="col">Realisasi</th><th scope="col">Capaian</th><th scope="col">Skor</th><th scope="col">Status</th></tr></thead>
+											<tbody>
+												{#each detailContract.items as item (item.id)}
+													{@const achievement = reportAchievement(item)}
+													{@const contribution = item.score === null ? null : item.score * item.weight}
+													{@const itemStatus = reportItemStatus(item)}
+													<tr>
+														<td><strong>{item.name}</strong><small>{item.code} &middot; {item.score_type}</small></td>
+														<td>{formatNumber(item.weight * 100, 2)}%</td>
+														<td>{formatNumber(item.target, 2)} {item.unit}</td>
+														<td>{item.actual === null ? 'Belum diisi' : formatNumber(item.actual, 2) + ' ' + item.unit}</td>
+														<td>{achievement === null ? '-' : formatNumber(achievement, 2) + '%'}</td>
+														<td><strong>{formatNumber(contribution, 2)}</strong></td>
+										<td><Badge variant="outline" class={'history-report-status-chip' + (itemStatus === 'Tercapai' ? ' achieved' : itemStatus === 'Penalti (0)' ? ' penalty' : '')}>{itemStatus}</Badge></td>
+													</tr>
+												{/each}
+											</tbody>
+											<tfoot><tr><th scope="row">Total</th><td>{formatNumber(totalWeight * 100, 2)}%</td><td colspan="3"></td><td>{formatNumber(detailScore?.kpi_score ?? null, 2)}</td><td></td></tr></tfoot>
+										</table>
+									</div>
+								<p class="history-report-method-note">Skor tiap indikator mengikuti jenis ukurnya. Kontribusi indikator = skor x bobot. Predikat akhir ditentukan dari nilai akhir: A &gt; 100, B &gt;= 91, C &gt;= 81, D &gt;= 70, dan E &lt; 70.</p>
+								</Card.Content>
+							</Card.Root>
+
+								<div class="history-report-bottom">
+								<Card.Root class="history-report-panel" role="region" aria-labelledby="history-report-attitude-title">
+								<Card.Header class="history-report-panel-heading"><Card.Title id="history-report-attitude-title">D. SIKAP KERJA</Card.Title><span>{behaviorCriteria.length} indikator</span></Card.Header>
+								<Card.Content class="history-report-panel-content">
+									<div class="history-report-attitude-table-wrap">
+										<table class="history-report-attitude-table">
+											<thead><tr><th scope="col">Nilai</th><th scope="col">Skor</th><th scope="col">Contoh Perilaku / Catatan</th></tr></thead>
+											<tbody>
+												{#each behaviorCriteria as criterion (criterion.id)}
+													{@const rating = Number(savedBehaviorRating(criterion, detailContract.behavior_evaluation?.ratings))}
+													{@const rubric = criterion.rubrics.find((item) => item.score === rating)}
+													{@const example = detailContract.behavior_evaluation?.examples?.[criterion.code] ?? ''}
+													<tr><td><strong>{criterion.name}</strong><small>{rubric?.label ?? 'Belum dinilai'}</small></td><td>{rubric ? rating + '/5' : '-'}</td><td>{example || '-'}</td></tr>
+												{/each}
+											</tbody>
+										</table>
+									</div>
+								</Card.Content>
+								</Card.Root>
+
+								<Card.Root class="history-report-panel history-report-notes" role="region" aria-labelledby="history-report-notes-title">
+								<Card.Header class="history-report-panel-heading"><Card.Title id="history-report-notes-title">E. CATATAN EVALUASI &amp; RENCANA TINDAK LANJUT</Card.Title></Card.Header>
+								<Card.Content class="history-report-panel-content history-report-notes-content">
+									<div class="history-report-note-body">
+										<p><strong>Catatan atasan</strong><span>{latestReview?.comment || 'Belum ada catatan evaluasi.'}</span></p>
+										<p><strong>Rencana tindak lanjut</strong><span>Belum ada rencana tindak lanjut yang dicatat.</span></p>
+									</div>
+								</Card.Content>
+								<Card.Footer class="history-report-signatures">
+										<div><span>Dinilai oleh (Atasan Langsung)</span><strong>{latestReview?.reviewer_name ?? historyEntry.reviewer ?? 'Belum tersedia'}</strong><small>{latestReview?.created_at ? 'Final: ' + formatDateTime(latestReview.created_at) : 'Finalisasi belum tercatat'}</small></div>
+										<div><span>Diterima oleh (Pegawai)</span><strong>{detailContract.employee_name ?? currentUser.display_name}</strong><small>Konfirmasi penerimaan: Belum tercatat</small></div>
+								</Card.Footer>
+								</Card.Root>
+								</div>
+							<footer class="history-report-document-footer"><span>Dicetak {formatDateTime(new Date().toISOString())} | {detailContract.position_name} | Versi indikator {detailContract.position_kpi_version ? 'V' + detailContract.position_kpi_version : '-'} | Versi hasil {detailScore?.formula_version ?? '-'}</span><span class="history-report-page-number"></span></footer>
+</article>
+						{:else}
+							{@const completedItems = detailContract.items.filter((item) => item.state === 'VALID' || (item.state === 'NOT_APPLICABLE' && Boolean(item.reason))).length}
+							{@const completionPercent = detailContract.items.length > 0 ? Math.round((completedItems / detailContract.items.length) * 100) : 0}
+							<div class="scorecard-layout history-form-layout">
+								<div class="scorecard-main">
+									<section class="assessment-flow history-form-flow" aria-labelledby="history-form-flow-title">
+										<div class="assessment-flow-heading">
+											<div><p class="eyebrow">FORM PENILAIAN · BACA SAJA</p><h3 id="history-form-flow-title">Isian {historyEntry.periodName}</h3></div>
+											<Badge variant={statusVariant(detailContract.status)}>{statusNames[detailContract.status]}</Badge>
+										</div>
+										<div class="assessment-stepper" role="list" aria-label="Tahapan form penilaian">
+											<button type="button" disabled class:active={detailContract.status === 'DRAFT' || detailContract.status === 'REVISION'} class:complete={detailContract.status !== 'DRAFT' && detailContract.status !== 'REVISION'}><span>1</span><strong>Isi KPI</strong><small>{detailContract.items.length} indikator</small></button>
+											<button type="button" disabled class:complete={isBehaviorEvaluationComplete(detailContract.behavior_evaluation)}><span>2</span><strong>Sikap</strong><small>{behaviorCriteria.length} indikator</small></button>
+											<button type="button" disabled class:complete={detailContract.status === 'FINAL'}><span>3</span><strong>Tinjau</strong><small>{detailContract.status === 'FINAL' ? 'Final' : 'Riwayat nilai'}</small></button>
+										</div>
+										<p class="assessment-flow-hint">Data ditampilkan sebagai salinan isian pada periode ini. Perubahan di halaman ini tidak mengubah penilaian.</p>
+									</section>
+
+									<div class="assessment-review-heading assessment-kpi-heading"><div><p class="eyebrow">RINCIAN KPI</p><h3>Nilai setiap indikator</h3></div><span>{detailContract.items.length} indikator</span></div>
+									<div class="metric-list">
+										{#each detailContract.items as item (item.id)}
+											{@const evidenceReferences = item.evidence.map((evidence) => [evidence.label, evidence.reference].filter(Boolean).join(': ')).filter(Boolean).join(' · ')}
+											<article class="metric-card history-form-metric-card">
+												<div class="metric-heading">
+													<div><span class="metric-code">{item.code} · {item.score_type}</span><h3>{item.name}</h3></div>
+													<div class="metric-result"><strong>{item.score === null ? '—' : formatNumber(item.score * item.weight, 2)}</strong><span>kontribusi berbobot</span><small>{item.score === null ? 'Belum dihitung' : formatNumber(item.score, 2) + ' × ' + formatNumber(item.weight * 100) + '% bobot'}</small></div>
+												</div>
+												<div class="metric-facts">
+													<div><span>Target</span><strong>{formatNumber(item.target, 2)} {item.unit}</strong></div>
+													<div><span>Realisasi</span><strong>{item.actual === null ? 'Belum diisi' : formatNumber(item.actual, 2) + ' ' + item.unit}</strong></div>
+													<div><span>Bobot</span><strong>{formatNumber(item.weight * 100)}%</strong></div>
+													<div><span>Status data</span><strong>{item.state === 'NOT_APPLICABLE' ? 'Tidak berlaku' : item.state === 'VALID' ? 'Lengkap' : 'Belum lengkap'}</strong></div>
+												</div>
+												<div class="metric-edit history-form-fields">
+													<label><span>Realisasi total periode data</span><input class="text-input" type="text" readonly value={item.actual === null ? '' : formatNumber(item.actual, 2)} /></label>
+													<label><span>Referensi bukti</span><input class="text-input" type="text" readonly value={evidenceReferences} placeholder="Belum ada bukti" /></label>
+													<label class="wide-field"><span>Catatan</span><textarea class="text-input textarea-input" rows="2" readonly>{item.note}</textarea></label>
+												</div>
+												{#if item.state === 'NOT_APPLICABLE' && item.reason}<p class="history-form-na-reason"><strong>Alasan tidak berlaku:</strong> {item.reason}</p>{/if}
+											</article>
+										{/each}
+									</div>
+
+									<section class="behavior-evaluation-panel history-form-behavior" aria-labelledby="history-form-attitude-title">
+										<div class="behavior-evaluation-heading"><div><p class="eyebrow">PENILAIAN SIKAP · BOBOT {assessmentScoreWeights.attitude_percent}%</p><h3 id="history-form-attitude-title">Nilai {behaviorCriteria.length} sikap kerja</h3><p>Nilai dan bukti yang tersimpan pada periode ini.</p></div><Badge variant="outline">Sama untuk semua jabatan</Badge></div>
+										<div class="behavior-criteria-list">
+											{#each behaviorCriteria as criterion, index (criterion.code)}
+												{@const ratingValue = Number(savedBehaviorRating(criterion, detailContract.behavior_evaluation?.ratings))}
+													{@const rubric = criterion.rubrics.find((item) => item.score === ratingValue)}
+													{@const example = detailContract.behavior_evaluation?.examples?.[criterion.code] ?? ''}
+													<fieldset class="behavior-criterion">
+														<legend>{index + 1}. {criterion.name}</legend>
+														<p class="behavior-criterion-definition">{criterion.definition}</p>
+														<div class="behavior-rating-options" role="group" aria-label={'Nilai ' + criterion.name}>
+															{#each criterion.rubrics as option (option.score)}
+																<button type="button" disabled class:selected={option.score === ratingValue} aria-pressed={option.score === ratingValue}>{option.score}</button>
+															{/each}
+														</div>
+														{#if rubric}<p class="attitude-rubric-description"><strong>{rubric.label}:</strong> {rubric.description}</p>{:else}<p class="behavior-rating-hint">Belum ada nilai sikap untuk periode ini.</p>{/if}
+														<label class="behavior-example-label" for={'history-attitude-example-' + criterion.code}>Contoh perilaku / bukti nyata</label>
+														<textarea id={'history-attitude-example-' + criterion.code} class="text-input textarea-input behavior-example-input" rows="3" readonly>{example}</textarea>
+													</fieldset>
+												{/each}
+										</div>
+									</section>
+								</div>
+
+								<Card.Root class="score-summary-card history-form-summary" aria-labelledby="history-form-summary-title">
+									<Card.Header class="score-summary-header"><Card.Title id="history-form-summary-title">Ringkasan penilaian</Card.Title></Card.Header>
+									<Card.Content class="score-summary-content">
+										<div class="score-completion"><span>KPI lengkap</span><strong>{completedItems} / {detailContract.items.length}</strong></div>
+										<div class="score-progress" role="progressbar" aria-label="KPI lengkap" aria-valuemin="0" aria-valuemax={Math.max(detailContract.items.length, 1)} aria-valuenow={completedItems}><span style={`width: ${completionPercent}%`}></span></div>
+										<div class="score-component"><span>Skor KPI · {assessmentScoreWeights.kpi_percent}%</span><strong>{formatNumber(detailScore?.kpi_score ?? null, 2)}</strong></div>
+										<div class="score-component"><span>Sikap · {assessmentScoreWeights.attitude_percent}%</span><strong>{formatNumber(detailScore?.behavior_score ?? null, 2)}</strong></div>
+										<div class="score-final"><span>Nilai akhir</span><strong>{formatNumber(detailScore?.final_score ?? null, 2)}</strong></div>
+										{#if detailScore?.rating}<Badge variant="secondary" class="score-rating">{detailScore.rating} · {detailScore.rating_label}</Badge>{/if}
+										<p class="score-summary-message">Form ini hanya menampilkan data yang tersimpan untuk periode tersebut.</p>
+									</Card.Content>
+								</Card.Root>
+							</div>
+						{/if}
+					{:else}
+						<div class="history-detail-state" role="status">Detail periode belum tersedia.</div>
+					{/if}
+				</Card.Content>
+			</Card.Root>
+			</div>
+		{/if}
 					</section>
 				{:else if view === 'assignment'}
 					<section class="assignment-panel" aria-labelledby="assignment-title">
@@ -4738,12 +6688,12 @@
 						</div>
 						{@render openInputCycleCards()}
 					</section>{:else if view === 'mine' && canViewStaffHistory() && !selectedContract}
-					<section class="kpi-work-panel" id="staff-workspace-tab-panel" role="tabpanel" tabindex="0" aria-labelledby={'staff-tab-' + staffWorkspaceTab.toLowerCase()}>
+					<div class="kpi-work-panel" id="staff-workspace-tab-panel" role="tabpanel" tabindex="0" aria-labelledby={'staff-tab-' + staffWorkspaceTab.toLowerCase()}>
 						<div class="kpi-work-heading">
 							<div>
 								<p class="eyebrow">KPI SAYA · {staffTrackLabel()}</p>
-								<h2 id="kpi-work-title">{staffWorkspaceTab === 'KPI' ? 'Periode KPI yang perlu diisi' : staffWorkspaceTab === 'BEHAVIOR' ? 'Penilaian perilaku' : staffWorkspaceTab === 'APPROVAL' ? 'Periksa penilaian' : 'Riwayat tindakan'}</h2>
-								<p class="muted-copy">{staffWorkspaceTab === 'KPI' ? 'Pilih periode yang dibuka Admin untuk mulai mengisi KPI sesuai jabatan Anda.' : staffWorkspaceTab === 'BEHAVIOR' ? 'Lima indikator perilaku dinilai pada skala 1 sampai 5.' : staffWorkspaceTab === 'APPROVAL' ? 'Periksa skor KPI, perilaku, dan nilai akhir gabungan.' : 'Lihat catatan perubahan dan keputusan pada penilaian Anda.'}</p>
+								<h2 id="kpi-work-title">{staffWorkspaceTab === 'KPI' ? 'Periode KPI yang perlu diisi' : staffWorkspaceTab === 'BEHAVIOR' ? 'Penilaian sikap' : staffWorkspaceTab === 'APPROVAL' ? 'Periksa penilaian' : 'Riwayat tindakan'}</h2>
+								<p class="muted-copy">{staffWorkspaceTab === 'KPI' ? 'Pilih periode yang dibuka Admin untuk mulai mengisi KPI sesuai jabatan Anda.' : staffWorkspaceTab === 'BEHAVIOR' ? `${behaviorCriteria.length} indikator sikap dinilai sesuai rubrik.` : staffWorkspaceTab === 'APPROVAL' ? 'Periksa skor KPI, sikap, dan nilai akhir gabungan.' : 'Lihat catatan perubahan dan keputusan pada penilaian Anda.'}</p>
 							</div>
 							{#if staffWorkspaceTab === 'KPI'}
 								<div class="kpi-work-heading-actions">
@@ -4755,14 +6705,14 @@
 
 						{#if staffWorkspaceTab !== 'KPI'}
 							<div class="kpi-work-empty" role="status">
-								<strong>{staffWorkspaceTab === 'BEHAVIOR' ? 'Belum ada penilaian perilaku aktif' : staffWorkspaceTab === 'APPROVAL' ? 'Belum ada penilaian untuk diperiksa' : 'Belum ada tindakan pada periode ini'}</strong>
-								<p>{staffWorkspaceTab === 'HISTORY' ? 'Riwayat tindakan akan tampil setelah penilaian dibuka atau ada keputusan reviewer.' : staffWorkspaceTab === 'APPROVAL' ? 'Lengkapi KPI dan perilaku untuk melihat nilai gabungannya.' : 'Mulai atau buka penilaian KPI untuk melihat bagian ini.'}</p>
+								<strong>{staffWorkspaceTab === 'BEHAVIOR' ? 'Belum ada penilaian sikap aktif' : staffWorkspaceTab === 'APPROVAL' ? 'Belum ada penilaian untuk diperiksa' : 'Belum ada tindakan pada periode ini'}</strong>
+								<p>{staffWorkspaceTab === 'HISTORY' ? 'Riwayat tindakan akan tampil setelah penilaian dibuka atau ada keputusan reviewer.' : staffWorkspaceTab === 'APPROVAL' ? 'Lengkapi KPI dan sikap untuk melihat nilai gabungannya.' : 'Mulai atau buka penilaian KPI untuk melihat bagian ini.'}</p>
 								{#if staffWorkspaceTab === 'HISTORY'}<Button variant="outline" onclick={openHistory}>Buka riwayat saya</Button>{:else}<Button onclick={() => void openSelfAssignment()}>Buka penilaian KPI</Button>{/if}
 							</div>
 						{:else}
 							{@render openInputCycleCards()}
 						{/if}
-					</section>
+					</div>
 				{:else if view === 'reviews' && canReviewInbox()}
 					<section class="review-inbox-panel" aria-labelledby="review-inbox-title">
 						<div class="review-inbox-heading">
@@ -4861,7 +6811,7 @@
 						{/if}
 					</section>
 				{:else}
-				{#if !selectedContract}
+				{#if !selectedContract && !(view === 'profile' || (view === 'overview' && canViewStaffHistory()))}
 				<section class="contract-panel" aria-labelledby="contract-list-title">
 					<div class="panel-heading">
 						<div>
@@ -4873,17 +6823,17 @@
 					</div>
 
 					{#if visibleContracts().length > 0}
-						<div class="table-scroll">
-							<table>
+						<div class="table-scroll contract-table-scroll">
+							<table class="contract-list-table">
 								<thead><tr><th scope="col">Pegawai</th><th scope="col">Jabatan dan unit</th><th scope="col">Status</th><th scope="col">Nilai akhir</th><th scope="col"><span class="sr-only">Detail</span></th></tr></thead>
 								<tbody>
 									{#each visibleContracts() as contract (contract.id)}
 										<tr>
-											<td><strong class="table-primary">{contract.employee_name ?? contract.org_unit_name}</strong><span class="table-secondary">{contract.id}</span></td>
-											<td><strong class="table-primary">{contract.position_name ?? 'Unit kerja'}</strong><span class="table-secondary">{contract.org_unit_name}</span></td>
-											<td><Badge variant={statusVariant(contract.status)}>{statusNames[contract.status]}</Badge></td>
-										<td><strong class="score-cell">{formatNumber(contract.score?.final_score ?? null, 1)}</strong></td>
-											<td class="table-action"><Button variant="outline" size="sm" onclick={() => openContract(contract.id)}>Buka</Button></td>
+											<td data-label="Pegawai"><strong class="table-primary">{contract.employee_name ?? contract.org_unit_name}</strong><span class="table-secondary">{contract.id}</span></td>
+											<td data-label="Jabatan dan unit"><strong class="table-primary">{contract.position_name ?? 'Unit kerja'}</strong><span class="table-secondary">{contract.org_unit_name}</span></td>
+											<td data-label="Status"><Badge variant={statusVariant(contract.status)}>{statusNames[contract.status]}</Badge></td>
+										<td data-label="Nilai akhir"><strong class="score-cell">{formatNumber(contract.score?.final_score ?? null, 1)}</strong></td>
+										<td class="table-action" data-label="Detail"><Button variant="outline" size="sm" onclick={() => openContract(contract.id)}>Buka</Button></td>
 										</tr>
 									{/each}
 								</tbody>
@@ -4901,10 +6851,11 @@
 
 				{#if selectedContract}
 					{@const kpiPreview = kpiScorePreview(selectedContract)}
+					{@const isReviewCorrection = canReviewSubmitted(selectedContract)}
 					{@const completedKpis = kpiPreview?.completedItems ?? 0}
 					{@const totalKpis = selectedContract.items.length}
 					{@const completionPercent = totalKpis > 0 ? Math.round((completedKpis / totalKpis) * 100) : 0}
-					<section class="detail-panel" id={view === 'mine' ? 'staff-workspace-tab-panel' : undefined} role={view === 'mine' ? 'tabpanel' : undefined} tabindex={view === 'mine' ? 0 : undefined} aria-labelledby={view === 'mine' ? 'staff-tab-' + staffWorkspaceTab.toLowerCase() : 'contract-detail-title'}>
+					<div class="detail-panel" id={view === 'mine' ? 'staff-workspace-tab-panel' : undefined} role={view === 'mine' ? 'tabpanel' : undefined} tabindex="-1" aria-labelledby={view === 'mine' ? 'staff-tab-' + staffWorkspaceTab.toLowerCase() : 'contract-detail-title'}>
 						<div class="panel-heading detail-heading">
 							<div><p class="eyebrow">DETAIL KONTRAK · {selectedContract.id}</p><h2 id="contract-detail-title">{selectedContract.employee_name ?? selectedContract.org_unit_name}</h2><p class="muted-copy">{selectedContract.position_name} · {selectedContract.org_unit_name}</p><p class="measurement-period-note"><strong>Periode realisasi yang dinilai:</strong> {contractMeasurementRange(selectedContract)}</p>{#if selectedContract.position_kpi_version}<p class="measurement-period-note"><strong>Versi indikator jabatan:</strong> V{selectedContract.position_kpi_version}</p>{/if}</div>
 							<div class="detail-heading-actions"><Badge variant={statusVariant(selectedContract.status)}>{statusNames[selectedContract.status]}</Badge><Button variant="ghost" size="sm" onclick={closeSelectedContract}>Tutup</Button></div>
@@ -4915,22 +6866,29 @@
 								<div class="assessment-flow-heading"><div><p class="eyebrow">SELF-ASSESSMENT BERTAHAP</p><h3 id="assessment-flow-title">Lengkapi sebelum diajukan</h3></div><span class="assessment-flow-count">Tahap {assessmentStep} dari 3</span></div>
 								<div class="assessment-stepper" role="list" aria-label="Tahap self-assessment">
 									<button type="button" class:active={assessmentStep === 1} class:complete={assessmentStep > 1} onclick={() => void moveAssessmentStep(1)}><span>1</span><strong>Isi KPI</strong><small>Realisasi & bukti</small></button>
-									<button type="button" class:active={assessmentStep === 2} class:complete={assessmentStep > 2} onclick={() => void moveAssessmentStep(2)}><span>2</span><strong>Perilaku</strong><small>Lima indikator</small></button>
+									<button type="button" class:active={assessmentStep === 2} class:complete={assessmentStep > 2} onclick={() => void moveAssessmentStep(2)}><span>2</span><strong>Sikap</strong><small>{behaviorCriteria.length} indikator</small></button>
 									<button type="button" class:active={assessmentStep === 3} onclick={() => void moveAssessmentStep(3)}><span>3</span><strong>Periksa</strong><small>Ringkasan penilaian</small></button>
 								</div>
 								<p class="assessment-flow-hint">{assessmentStepHint()}</p>
 							</section>
 						{/if}
 
-						{#if canReviewSubmitted(selectedContract)}<div class="review-correction-notice"><strong>Penilai dapat merevisi nilai langsung.</strong><span>Perubahan nilai KPI maupun perilaku dihitung ulang dan penilaian diteruskan ke tahap berikutnya. Setiap koreksi wajib disertai alasan.</span></div>{/if}
+						{#if canReviewSubmitted(selectedContract)}<div class="review-correction-notice"><strong>Penilai dapat merevisi nilai langsung.</strong><span>Perubahan nilai KPI maupun sikap dihitung ulang dan penilaian diteruskan ke tahap berikutnya. Setiap koreksi wajib disertai alasan.</span></div>{/if}
 
-						{#if view !== 'mine' || staffWorkspaceTab === 'KPI' || staffWorkspaceTab === 'BEHAVIOR' || staffWorkspaceTab === 'APPROVAL'}
+						{#if (isReviewCorrection && reviewCorrectionSection !== 'HISTORY') || (!isReviewCorrection && (view !== 'mine' || staffWorkspaceTab === 'KPI' || staffWorkspaceTab === 'BEHAVIOR' || staffWorkspaceTab === 'APPROVAL'))}
 						<div class="scorecard-layout">
 						<div class="scorecard-main">
-						{#if view === 'mine' ? staffWorkspaceTab === 'KPI' || staffWorkspaceTab === 'APPROVAL' : !isBranchSelfAssessment() || assessmentStep !== 2}
+						{#if (view === 'mine' && (staffWorkspaceTab === 'KPI' || staffWorkspaceTab === 'APPROVAL')) || (view !== 'mine' && (isReviewCorrection || !isBranchSelfAssessment() || assessmentStep !== 2))}
+						{#if view === 'mine' && staffWorkspaceTab === 'KPI'}
+							<div class="assessment-review-heading assessment-kpi-heading"><div><p class="eyebrow">RINCIAN KPI</p><h3>Isi realisasi setiap indikator</h3></div><span>{selectedContract.items.length} indikator</span></div>
+						{/if}
 						{#if view === 'mine' && staffWorkspaceTab === 'APPROVAL'}
 							<div class="assessment-review-heading assessment-kpi-heading"><div><p class="eyebrow">RINCIAN KPI</p><h3>Nilai setiap indikator</h3></div><span>{selectedContract.items.length} indikator</span></div>
 						{/if}
+						<div id={isReviewCorrection ? 'review-kpi-panel' : undefined} class:review-correction-panel={isReviewCorrection} role={isReviewCorrection ? 'tabpanel' : undefined} aria-labelledby={isReviewCorrection ? 'review-section-kpi' : undefined} hidden={isReviewCorrection && reviewCorrectionSection !== 'KPI'}>
+							{#if isReviewCorrection}
+								<div class="assessment-review-heading assessment-kpi-heading"><div><p class="eyebrow">TINJAUAN KPI</p><h3>Nilai setiap indikator</h3></div><span>{selectedContract.items.length} indikator</span></div>
+							{/if}
 						<div class="metric-list">
 							{#each selectedContract.items as item (item.id)}
 								{@const draftActual = assessmentFieldValue(item, 'actual').trim()}
@@ -4943,75 +6901,94 @@
 										<div><span>Target</span><strong>{formatNumber(item.target, 2)} {item.unit}</strong></div>
 										<div><span>Realisasi</span><strong>{draftActual === '' ? 'Belum diisi' : formatNumber(Number(draftActual), 2) + ' ' + item.unit}</strong></div>
 										<div><span>Bobot</span><strong>{formatNumber(item.weight * 100)}%</strong></div>
-										<div><span>Status data</span><Badge variant={itemDraftComplete(item) ? 'secondary' : 'outline'}>{item.state === 'NOT_APPLICABLE' ? 'Tidak berlaku' : itemDraftComplete(item) ? (itemDirty(item) ? 'Siap disimpan' : 'Lengkap') : 'Belum lengkap'}</Badge></div>
+										<div><span>Status data</span><Badge variant={itemDraftComplete(item) ? 'secondary' : 'outline'}>{item.state === 'NOT_APPLICABLE' ? 'Tidak berlaku' : itemDraftComplete(item) ? (itemDirty(item) ? 'Menyimpan otomatis' : 'Lengkap') : 'Belum lengkap'}</Badge></div>
 									</div>
 
 										{#if (canEditActual(selectedContract) || canEditTarget(selectedContract) || canReviewSubmitted(selectedContract)) && (!isBranchSelfAssessment() || assessmentStep !== 3) && (view !== 'mine' || staffWorkspaceTab === 'KPI')}
-										<div class="metric-edit">
+						<div class="metric-edit" onfocusout={(event) => { if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return; flushAssessmentItemSave(item.id); }}>
 											{#if (canEditActual(selectedContract) || canReviewSubmitted(selectedContract)) && (!isBranchSelfAssessment() || assessmentStep === 1)}
-										<label><span>{canReviewSubmitted(selectedContract) ? 'Koreksi realisasi periode data' : 'Realisasi total periode data'}</span><input class="text-input" type="number" step="any" bind:value={edits[item.id].actual} /></label>
+						<label><span>{canReviewSubmitted(selectedContract) ? 'Koreksi realisasi periode data' : 'Realisasi total periode data'}</span><input class="text-input" type="number" step="any" value={draftText(edits[item.id].actual)} oninput={(event) => updateAssessmentItemField(item, 'actual', event.currentTarget.value)} /></label>
 											{/if}
 											{#if canEditActual(selectedContract) && (!isBranchSelfAssessment() || assessmentStep === 1)}
-												<label><span>Referensi bukti</span><input class="text-input" type="text" bind:value={edits[item.id].evidence} placeholder="Nomor dokumen atau tautan bukti" /></label>
-												<label class="wide-field"><span>Catatan</span><input class="text-input" type="text" bind:value={edits[item.id].note} /></label>
+													<label><span>Referensi bukti</span><input class="text-input" type="text" value={edits[item.id].evidence} oninput={(event) => updateAssessmentItemField(item, 'evidence', event.currentTarget.value)} placeholder="Nomor dokumen atau tautan bukti" /></label>
+													<label class="wide-field"><span>Catatan</span><input class="text-input" type="text" value={edits[item.id].note} oninput={(event) => updateAssessmentItemField(item, 'note', event.currentTarget.value)} /></label>
 											{/if}
-											{#if canReviewSubmitted(selectedContract)}
-												<label class="wide-field"><span>Alasan koreksi KPI <b aria-hidden="true">*</b></span><input class="text-input" type="text" bind:value={edits[item.id].reason} placeholder="Jelaskan alasan perubahan nilai ini" /></label>
+											{#if isReviewCorrection}
+												<label class="wide-field"><span>Alasan koreksi KPI <b aria-hidden="true">*</b></span><input class="text-input" type="text" value={edits[item.id].reason} oninput={(event) => updateAssessmentItemField(item, 'reason', event.currentTarget.value)} placeholder="Jelaskan alasan perubahan nilai ini" /></label>
 											{/if}
 											{#if canEditTarget(selectedContract)}
 												<label><span>Target baru</span><input class="text-input" type="number" step="any" bind:value={edits[item.id].target} /></label>
 												<label><span>Bobot (%)</span><input class="text-input" type="number" min="0.01" max="100" step="0.01" bind:value={edits[item.id].weightPercent} /></label>
 												<label class="wide-field"><span>Alasan perubahan target/bobot</span><input class="text-input" type="text" bind:value={edits[item.id].reason} placeholder="Wajib jika target atau bobot diubah" /></label>
 											{/if}
-											<div class="metric-save"><Button size="sm" disabled={busy || !canSaveItem(item)} onclick={() => saveItem(item)}>{canReviewSubmitted(selectedContract) ? 'Simpan koreksi KPI' : 'Simpan item'}</Button></div>
+											{#if isBranchSelfAssessment() || isReviewCorrection}
+													{@const itemSaveState = assessmentItemSaveStates[item.id]}
+													{#if itemSaveState}
+													<p class="workflow-hint review-save-status" role="status" aria-live="polite">{itemSaveState === 'saving' ? (isReviewCorrection ? 'Menyimpan koreksi otomatis…' : 'Menyimpan otomatis ke periode ini…') : itemSaveState === 'saved' ? (isReviewCorrection ? 'Koreksi tersimpan otomatis.' : 'Tersimpan otomatis ke periode ini.') : itemSaveState === 'error' ? 'Belum tersimpan. Periksa koneksi, lalu ubah kembali untuk mencoba.' : itemSaveState === 'waiting' ? 'Isi nilai yang berubah dan alasan koreksi agar tersimpan otomatis.' : 'Perubahan akan tersimpan otomatis ke periode ini.'}</p>
+													{/if}
+												{:else}
+												<div class="metric-save"><Button size="sm" disabled={busy || !canSaveItem(item)} onclick={() => saveItem(item)}>Simpan item</Button></div>
+												{/if}
 										</div>
 									{/if}
 								</article>
 							{/each}
 						</div>
+						</div>
 						{/if}
 
-						{#if (view === 'mine' ? staffWorkspaceTab === 'BEHAVIOR' || staffWorkspaceTab === 'APPROVAL' : (isBranchSelfAssessment() && assessmentStep === 2) || canReviewSubmitted(selectedContract))}
-							<section class="behavior-evaluation-panel" aria-labelledby="behavior-evaluation-title">
-								<div class="behavior-evaluation-heading"><div><p class="eyebrow">PENILAIAN PERILAKU · BOBOT 20%</p><h3 id="behavior-evaluation-title">{view === 'mine' && staffWorkspaceTab === 'APPROVAL' ? 'Penilaian akhir perilaku' : 'Nilai lima perilaku kerja'}</h3><p>Gunakan skala 1–5. Nilai 3 berarti memenuhi standar.</p></div><Badge variant="outline">{view === 'mine' && staffWorkspaceTab === 'APPROVAL' ? 'Tinjauan baca saja' : 'Sama untuk semua jabatan'}</Badge></div>
+						{#if (view === 'mine' && (staffWorkspaceTab === 'BEHAVIOR' || staffWorkspaceTab === 'APPROVAL')) || (view !== 'mine' && ((isBranchSelfAssessment() && assessmentStep === 2) || isReviewCorrection))}
+							<section class="behavior-evaluation-panel" id={isReviewCorrection ? 'review-behavior-panel' : undefined} role={isReviewCorrection ? 'tabpanel' : undefined} aria-labelledby={isReviewCorrection ? 'review-section-behavior' : 'behavior-evaluation-title'} hidden={isReviewCorrection && reviewCorrectionSection !== 'BEHAVIOR'} onfocusout={(event) => { if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return; if (isReviewCorrection) flushReviewBehaviorSave(); }}>
+				<div class="behavior-evaluation-heading"><div><p class="eyebrow">PENILAIAN SIKAP · BOBOT {assessmentScoreWeights.attitude_percent}%</p><h3 id="behavior-evaluation-title">{view === 'mine' && staffWorkspaceTab === 'APPROVAL' ? 'Penilaian akhir sikap' : `Nilai ${behaviorCriteria.length} sikap kerja`}</h3><p>Pilih skor sesuai rubrik pada setiap sikap.</p></div><Badge variant="outline">{view === 'mine' && staffWorkspaceTab === 'APPROVAL' ? 'Tinjauan baca saja' : 'Sama untuk semua jabatan'}</Badge></div>
 								<div class="behavior-criteria-list">
-									{#each behaviorCriteria as criterion, index (criterion.key)}
+					{#each behaviorCriteria as criterion, index (criterion.code)}
+						{@const selectedRating = Number(behaviorDraft[criterion.code])}
+						{@const selectedRubric = criterion.rubrics.find((rubric) => rubric.score === selectedRating)}
 										<fieldset class="behavior-criterion">
-											<legend>{index + 1}. {criterion.label}</legend>
-											<div class="behavior-rating-options" role="group" aria-label={'Nilai ' + criterion.label}>
-												{#each [1, 2, 3, 4, 5] as rating}
-											<button type="button" disabled={view === 'mine' ? staffWorkspaceTab !== 'BEHAVIOR' : !isBranchSelfAssessment() && !canReviewSubmitted(selectedContract)} class:selected={behaviorDraft[criterion.key] === String(rating)} aria-pressed={behaviorDraft[criterion.key] === String(rating)} onclick={() => (behaviorDraft = { ...behaviorDraft, [criterion.key]: String(rating) })}>{rating}</button>
+							<legend>{index + 1}. {criterion.name}</legend>
+							<p class="behavior-criterion-definition">{criterion.definition}</p>
+							<div class="behavior-rating-options" role="group" aria-label={'Nilai ' + criterion.name}>
+								{#each criterion.rubrics as rubric (rubric.score)}
+											<button type="button" title={rubric.label} disabled={view === 'mine' ? staffWorkspaceTab !== 'BEHAVIOR' : !isBranchSelfAssessment() && !isReviewCorrection} class:selected={behaviorDraft[criterion.code] === String(rubric.score)} aria-pressed={behaviorDraft[criterion.code] === String(rubric.score)} onclick={() => updateBehaviorRating(criterion, String(rubric.score))}>{rubric.score}</button>
 												{/each}
 											</div>
-											{#if behaviorDraft[criterion.key] === '3'}<p class="behavior-rating-hint">Memenuhi standar</p>{:else if behaviorDraft[criterion.key]}<p class="behavior-rating-hint">Nilai {behaviorDraft[criterion.key]} dipilih</p>{:else}<p class="behavior-rating-hint">Belum dinilai</p>{/if}
+							{#if selectedRubric}
+								<p class="attitude-rubric-description"><strong>{selectedRubric.label}:</strong> {selectedRubric.description}</p>
+							{:else}
+								<p class="behavior-rating-hint">Pilih skor untuk melihat deskripsi sikap.</p>
+							{/if}
+							<label class="behavior-example-label" for={'attitude-example-' + criterion.code}>Contoh perilaku / bukti nyata</label>
+							<textarea id={'attitude-example-' + criterion.code} class="text-input textarea-input behavior-example-input" rows="3" maxlength="1000" value={attitudeExamplesDraft[criterion.code] ?? ''} disabled={view === 'mine' ? staffWorkspaceTab !== 'BEHAVIOR' : !isBranchSelfAssessment()} oninput={(event) => (attitudeExamplesDraft = { ...attitudeExamplesDraft, [criterion.code]: event.currentTarget.value })} placeholder="Tuliskan contoh atau bukti yang mendukung skor"></textarea>
 										</fieldset>
 									{/each}
 								</div>
 								{#if canReviewSubmitted(selectedContract)}
 									<div class="behavior-revision-actions">
-										<label for="behavior-revision-comment">Alasan koreksi perilaku <b aria-hidden="true">*</b></label>
-										<textarea id="behavior-revision-comment" class="text-input textarea-input" bind:value={behaviorRevisionComment} rows="3" placeholder="Jelaskan aspek yang dikoreksi dan dasar penilaiannya"></textarea>
-										<Button disabled={busy || !behaviorDraftDirty() || !behaviorRevisionComment.trim()} onclick={saveBehaviorEvaluation}>Simpan koreksi perilaku</Button>
+						<label for="behavior-revision-comment">Alasan koreksi sikap <b aria-hidden="true">*</b></label>
+										<textarea id="behavior-revision-comment" class="text-input textarea-input" value={behaviorRevisionComment} oninput={(event) => updateBehaviorRevisionComment(event.currentTarget.value)} rows="3" placeholder="Jelaskan aspek yang dikoreksi dan dasar penilaiannya"></textarea>
+										{#if reviewBehaviorSaveState !== 'idle'}
+											<p class="workflow-hint review-save-status" role="status" aria-live="polite">{reviewBehaviorSaveState === 'saving' ? 'Menyimpan koreksi sikap otomatis…' : reviewBehaviorSaveState === 'saved' ? 'Koreksi sikap tersimpan otomatis.' : reviewBehaviorSaveState === 'error' ? 'Koreksi sikap belum tersimpan. Ubah kembali untuk mencoba lagi.' : reviewBehaviorSaveState === 'pending' ? 'Perubahan sikap akan tersimpan otomatis.' : 'Ubah nilai sikap dan isi alasan agar tersimpan otomatis.'}</p>
+										{/if}
 									</div>
 								{/if}
 							</section>
 						{/if}
 
-						{#if view !== 'mine' && isBranchSelfAssessment() && assessmentStep === 3}
+						{#if (view !== 'mine' && isBranchSelfAssessment() && assessmentStep === 3) || (isReviewCorrection && reviewCorrectionSection === 'APPROVAL')}
 							{@const kpiScoreForReview = kpiPreview?.score ?? selectedContract.score?.kpi_score ?? null}
 							{@const behaviorScoreForReview = summaryBehaviorScore()}
 							{@const finalScoreForReview = summaryFinalScore() ?? selectedContract.score?.final_score ?? null}
 							{@const canSubmitReview = selectedContract.status === 'DRAFT' || selectedContract.status === 'REVISION'}
-							<section class="assessment-review-summary" aria-labelledby="assessment-review-title">
+							<section id={isReviewCorrection ? 'review-approval-panel' : undefined} class="assessment-review-summary" role={isReviewCorrection ? 'tabpanel' : undefined} aria-labelledby={isReviewCorrection ? 'review-section-approval' : 'assessment-review-title'}>
 								<div class="assessment-review-heading"><div><p class="eyebrow">{canSubmitReview ? 'RINGKASAN PENGAJUAN' : 'RINGKASAN NILAI'}</p><h3 id="assessment-review-title">{canSubmitReview ? 'Periksa sebelum diajukan' : 'Nilai gabungan penilaian'}</h3></div><span>Nilai otomatis</span></div>
 								<div class="assessment-review-facts">
 									<div><span>Indikator</span><strong>{selectedContract.items.length} KPI</strong></div>
 									<div><span>Realisasi</span><strong>{selectedContract.items.filter((item) => assessmentFieldValue(item, 'actual').trim()).length}/{selectedContract.items.length} terisi</strong></div>
 									<div><span>Bukti</span><strong>{selectedContract.items.filter((item) => assessmentFieldValue(item, 'evidence').trim()).length}/{selectedContract.items.length} tersedia</strong></div>
 									<div><span>Skor KPI</span><strong>{formatNumber(kpiScoreForReview, 2)}</strong></div>
-									<div><span>Kontribusi KPI - 80%</span><strong>{formatNumber(scoreContribution(kpiScoreForReview, 0.8), 2)}</strong><small>Dari maksimal 80 poin</small></div>
-									<div><span>Skor perilaku</span><strong>{formatNumber(behaviorScoreForReview, 2)}</strong><small>{behaviorRatingsCompletedCount()}/5 indikator dinilai</small></div>
-									<div><span>Kontribusi perilaku - 20%</span><strong>{formatNumber(scoreContribution(behaviorScoreForReview, 0.2), 2)}</strong><small>Dari maksimal 20 poin</small></div>
+									<div><span>Kontribusi KPI - {assessmentScoreWeights.kpi_percent}%</span><strong>{formatNumber(scoreContribution(kpiScoreForReview, assessmentScoreWeights.kpi_percent / 100), 2)}</strong><small>Dari maksimal {assessmentScoreWeights.kpi_percent} poin</small></div>
+									<div><span>Skor sikap</span><strong>{formatNumber(behaviorScoreForReview, 2)}</strong><small>{behaviorRatingsCompletedCount()}/{behaviorCriteria.length} indikator dinilai</small></div>
+									<div><span>Kontribusi sikap - {assessmentScoreWeights.attitude_percent}%</span><strong>{formatNumber(scoreContribution(behaviorScoreForReview, assessmentScoreWeights.attitude_percent / 100), 2)}</strong><small>Dari maksimal {assessmentScoreWeights.attitude_percent} poin</small></div>
 									<div class="assessment-review-total"><span>{finalScoreForReview !== null && !isFinalScoreReady() ? 'Nilai akhir sementara' : 'Nilai akhir'}</span><strong>{finalScoreForReview === null ? 'Belum dihitung' : formatNumber(finalScoreForReview, 2)}</strong></div>
 								</div>
 								{#if canSubmitReview && assessmentSubmitBlockedReason(selectedContract)}<p class="assessment-review-warning">{assessmentSubmitBlockedReason(selectedContract)}</p>{/if}
@@ -5028,19 +7005,19 @@
 								<div class="score-progress" role="progressbar" aria-label="KPI lengkap" aria-valuemin="0" aria-valuemax={Math.max(totalKpis, 1)} aria-valuenow={completedKpis}>
 									<span style={`width: ${completionPercent}%`}></span>
 								</div>
-								<div class="score-component"><span>{kpiPreview && kpiPreview.pendingItems > 0 ? 'Skor KPI sementara' : 'Skor hasil · 80%'}</span><strong>{formatNumber(kpiPreview?.score ?? null, 2)}</strong></div>
-				<div class="score-component"><span>{behaviorRatingsCompletedCount() > 0 && behaviorRatingsCompletedCount() < behaviorCriteria.length ? 'Perilaku sementara · 20%' : 'Perilaku · 20%'}</span><strong>{formatNumber(summaryBehaviorScore(), 2)}</strong></div>
+								<div class="score-component"><span>{kpiPreview && kpiPreview.pendingItems > 0 ? 'Skor KPI sementara' : `Skor hasil · ${assessmentScoreWeights.kpi_percent}%`}</span><strong>{formatNumber(kpiPreview?.score ?? null, 2)}</strong></div>
+				<div class="score-component"><span>{behaviorRatingsCompletedCount() > 0 && behaviorRatingsCompletedCount() < behaviorCriteria.length ? `Sikap sementara · ${assessmentScoreWeights.attitude_percent}%` : `Sikap · ${assessmentScoreWeights.attitude_percent}%`}</span><strong>{formatNumber(summaryBehaviorScore(), 2)}</strong></div>
 								<div class="score-final"><span>{summaryFinalScore() !== null && !isFinalScoreReady() ? 'Nilai akhir sementara' : 'Nilai akhir'}</span><strong class:score-final-pending={summaryFinalScore() === null}>{formatNumber(summaryFinalScore(), 2)}</strong></div>
 								{#if selectedContract.score?.rating}<Badge variant="secondary" class="score-rating">{selectedContract.score.rating}</Badge>{/if}
-								<p class="score-summary-message">{kpiPreviewMessage(selectedContract)}{behaviorRatingsCompletedCount() === 0 ? ' Isi nilai perilaku untuk menghitung komponennya.' : behaviorRatingsCompletedCount() < behaviorCriteria.length ? ` Skor perilaku sementara dari ${behaviorRatingsCompletedCount()}/${behaviorCriteria.length} indikator.` : ''}{summaryFinalScore() !== null && !isFinalScoreReady() ? ' Nilai akhir sementara mengikuti input yang sudah dinilai.' : ''}</p>
-								<p class="score-summary-footnote">Bobot KPI 80% + perilaku 20%. Bobot KPI valid: {kpiPreview ? formatNumber(kpiPreview.validWeight * 100) + '%' : 'Belum tersedia'}</p>
+								<p class="score-summary-message">{kpiPreviewMessage(selectedContract)}{behaviorRatingsCompletedCount() === 0 ? ' Isi nilai sikap untuk menghitung komponennya.' : behaviorRatingsCompletedCount() < behaviorCriteria.length ? ` Skor sikap sementara dari ${behaviorRatingsCompletedCount()}/${behaviorCriteria.length} indikator.` : ''}{summaryFinalScore() !== null && !isFinalScoreReady() ? ' Nilai akhir sementara mengikuti input yang sudah dinilai.' : ''}</p>
+								<p class="score-summary-footnote">Bobot KPI {assessmentScoreWeights.kpi_percent}% + sikap {assessmentScoreWeights.attitude_percent}%. Bobot KPI valid: {kpiPreview ? formatNumber(kpiPreview.validWeight * 100) + '%' : 'Belum tersedia'}</p>
 							</Card.Content>
 						</Card.Root>
 						</div>
 						{/if}
 
-						{#if selectedContract.review_workflow && (view !== 'mine' || staffWorkspaceTab === 'HISTORY')}
-							<section class="assessment-review-history" aria-labelledby="assessment-review-history-title">
+						{#if selectedContract.review_workflow && ((isReviewCorrection && reviewCorrectionSection === 'HISTORY') || (!isReviewCorrection && (view !== 'mine' || staffWorkspaceTab === 'HISTORY')))}
+							<section id={isReviewCorrection ? 'review-history-panel' : undefined} class="assessment-review-history" role={isReviewCorrection ? 'tabpanel' : undefined} aria-labelledby={isReviewCorrection ? 'review-section-history' : 'assessment-review-history-title'}>
 								<div class="assessment-review-heading"><div><p class="eyebrow">ALUR PERSETUJUAN</p><h3 id="assessment-review-history-title">{view === 'mine' && staffWorkspaceTab === 'APPROVAL' ? 'Persetujuan penilaian' : 'Riwayat penilai'}</h3></div><Badge variant={statusVariant(selectedContract.status)}>{statusNames[selectedContract.status]}</Badge></div>
 								<p class="assessment-review-history-current">{selectedContract.status === 'SUBMITTED' && selectedContract.review_workflow.current_slot ? `Sedang menunggu Penilai ${selectedContract.review_workflow.current_slot.slice(1)}.` : selectedContract.status === 'REVISION' ? 'Dikembalikan untuk perbaikan oleh pegawai.' : selectedContract.status === 'FINAL' ? 'Seluruh tahapan penilaian selesai.' : 'Urutan penilai ditentukan otomatis dari hirarki jabatan.'}</p>
 								<div class="reviewer-preview-list">
@@ -5061,7 +7038,7 @@
 							</section>
 						{/if}
 
-						{#if selectedContract.comments.length > 0 && (view !== 'mine' || staffWorkspaceTab === 'HISTORY')}
+						{#if selectedContract.comments.length > 0 && ((isReviewCorrection && reviewCorrectionSection === 'HISTORY') || (!isReviewCorrection && (view !== 'mine' || staffWorkspaceTab === 'HISTORY')))}
 							<section class="comments-section" aria-labelledby="comments-title">
 								<h3 id="comments-title">Catatan kontrak</h3>
 								{#each selectedContract.comments as comment (comment.id)}
@@ -5070,7 +7047,7 @@
 							</section>
 						{/if}
 
-						{#if view !== 'mine' || staffWorkspaceTab === 'HISTORY'}
+						{#if (isReviewCorrection && reviewCorrectionSection === 'HISTORY') || (!isReviewCorrection && (view !== 'mine' || staffWorkspaceTab === 'HISTORY'))}
 						<section class="audit-section" aria-labelledby="audit-title">
 							<h3 id="audit-title">Riwayat tindakan</h3>
 							{#if auditLoadFailed}
@@ -5104,14 +7081,14 @@
 									<textarea id="comment-draft" class="text-input textarea-input" bind:value={commentDraft} rows="3" placeholder="Tambahkan konteks singkat sebelum pengajuan"></textarea>
 									{#if assessmentSubmitBlockedReason(selectedContract)}<p class="workflow-hint">{assessmentSubmitBlockedReason(selectedContract)}</p>{/if}
 									<div class="workflow-actions">
-										<Button variant="outline" onclick={() => { if (view === 'mine') void selectStaffWorkspaceTab('BEHAVIOR'); else void moveAssessmentStep(2); }}>Kembali ke perilaku</Button>
+										<Button variant="outline" onclick={() => { if (view === 'mine') void selectStaffWorkspaceTab('BEHAVIOR'); else void moveAssessmentStep(2); }}>Kembali ke sikap</Button>
 										<Button variant="outline" disabled={busy || !commentDraft.trim()} onclick={addComment}>Simpan catatan</Button>
 										<Button disabled={busy || Boolean(assessmentSubmitBlockedReason(selectedContract))} onclick={submitContract}>Kirim penilaian</Button>
 									</div>
 								{:else}
 									<div class="workflow-actions">
 											{#if assessmentStep === 2}<Button variant="outline" onclick={() => void moveAssessmentStep(1)}>Kembali ke isi KPI</Button>{/if}
-											<Button disabled={Boolean(assessmentNextBlockedReason(selectedContract))} onclick={() => void moveAssessmentStep(assessmentStep === 1 ? 2 : 3)}>{assessmentStep === 1 ? 'Lanjut ke perilaku' : 'Periksa penilaian'}</Button>
+										<Button disabled={Boolean(assessmentNextBlockedReason(selectedContract))} onclick={() => void moveAssessmentStep(assessmentStep === 1 ? 2 : 3)}>{assessmentStep === 1 ? 'Lanjut ke sikap' : 'Periksa penilaian'}</Button>
 									</div>
 								{/if}
 							</section>
@@ -5126,7 +7103,7 @@
 								</div>
 							</section>
 						{/if}
-						{#if selectedContract.status === 'SUBMITTED' && selectedContract.reviewer_employee_id === currentUser.employee_id}
+						{#if selectedContract.status === 'SUBMITTED' && selectedContract.reviewer_employee_id === currentUser.employee_id && (!isReviewCorrection || reviewCorrectionSection === 'APPROVAL')}
 							<section class="workflow-box">
 								<label for="review-comment">Catatan keputusan reviewer</label>
 								<textarea id="review-comment" class="text-input textarea-input" bind:value={reviewComment} rows="3" placeholder="Catatan wajib disimpan bersama keputusan"></textarea>
@@ -5140,7 +7117,7 @@
 								<div class="workflow-actions"><Button disabled={busy || !reviewComment.trim()} onclick={() => reviewContract('FINAL')}>Finalisasi kontrak</Button></div>
 							</section>
 						{/if}
-					</section>
+					</div>
 				{/if}
 				{/if}
 			</main>

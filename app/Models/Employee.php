@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\UsesStringId;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -30,13 +31,21 @@ class Employee extends Authenticatable
 
     public function activeAssignment(): HasOne
     {
+        $today = now()->toDateString();
+
         return $this->hasOne(Assignment::class)
             ->where('is_primary', true)
-            ->whereDate('starts_at', '<=', now()->toDateString())
-            ->where(function ($query) {
-                $query->whereNull('ends_at')->orWhereDate('ends_at', '>=', now()->toDateString());
+            ->whereDate('starts_at', '<=', $today)
+            ->where(function (Builder $query) use ($today) {
+                $query->whereNull('ends_at')->orWhereDate('ends_at', '>=', $today);
             })
-            ->latestOfMany('starts_at');
+            ->ofMany(['starts_at' => 'max', 'id' => 'max'], function (Builder $query) use ($today) {
+                $query->where('is_primary', true)
+                    ->whereDate('starts_at', '<=', $today)
+                    ->where(function (Builder $query) use ($today) {
+                        $query->whereNull('ends_at')->orWhereDate('ends_at', '>=', $today);
+                    });
+            });
     }
 
     public function contracts(): HasMany

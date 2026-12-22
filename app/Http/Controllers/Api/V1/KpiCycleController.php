@@ -76,7 +76,7 @@ class KpiCycleController extends Controller
             'id' => 'DEMO-CYCLE-'.Str::uuid(),
             'name' => $validated['name'],
             'cadence' => $cadence,
-            'formula_version' => 'demo-prototype-v2',
+            'formula_version' => 'assessment-weights-configurable-v1',
             'starts_at' => $startsAt->toDateString(),
             'ends_at' => $endsAt->toDateString(),
             'status' => $validated['status'],

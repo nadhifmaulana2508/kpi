@@ -9,6 +9,9 @@ use App\Models\Position;
 use App\Models\PositionKpiVersion;
 use App\Services\AccessRoleResolver;
 use App\Services\PositionKpiVersionService;
+use App\Services\SimpegApiException;
+use App\Services\SimpegPositionCatalogSynchronizer;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -16,14 +19,48 @@ use Illuminate\Support\Str;
 
 class PositionKpiVersionController extends Controller
 {
-    public function index(Request $request, AccessRoleResolver $roles, PositionKpiVersionService $versions): JsonResponse
-    {
+    public function index(
+        Request $request,
+        AccessRoleResolver $roles,
+        PositionKpiVersionService $versions,
+        SimpegPositionCatalogSynchronizer $catalog,
+    ): JsonResponse {
         /** @var Employee $employee */
         $employee = $request->user();
         abort_unless($roles->canManageKpi($employee), 403, 'Hanya Admin KPI yang dapat mengatur indikator jabatan.');
 
-        $positions = Position::query()
+        try {
+            $syncedPositions = $catalog->synchronize();
+        } catch (SimpegApiException $exception) {
+            report($exception);
+            $syncedPositions = collect();
+        }
+
+        $positionQuery = Position::query()
             ->where('demo_only', true)
+            ->where(function (Builder $query): void {
+                $query->whereNull('group_name')
+                    ->orWhereRaw('LOWER(TRIM(group_name)) <> ?', ['non staf']);
+            });
+        if ($syncedPositions->isNotEmpty()) {
+            $positionQuery->whereIn('id', $syncedPositions->pluck('id'));
+        } else {
+            $cachedSimpegPositions = Position::query()
+                ->where('demo_only', true)
+                ->whereNotNull('simpeg_code')
+                ->exists();
+
+            if ($cachedSimpegPositions) {
+                $positionQuery->whereNotNull('simpeg_code');
+            } else {
+                return response()->json(['error' => [
+                    'code' => 'SIMPEG_CATALOG_UNAVAILABLE',
+                    'message' => 'Master jabatan SIMPEG belum dapat dimuat. Periksa koneksi dan kredensial Bank API.',
+                ]], 503);
+            }
+        }
+
+        $positions = $positionQuery
             ->orderBy('name')
             ->get()
             ->map(function (Position $position) use ($employee, $versions): array {
@@ -36,6 +73,7 @@ class PositionKpiVersionController extends Controller
 
                 return [
                     'id' => $position->id,
+                    'simpeg_code' => $position->simpeg_code,
                     'name' => $position->name,
                     'group_name' => $position->group_name,
                     'access_role' => $position->access_role,
@@ -111,13 +149,31 @@ class PositionKpiVersionController extends Controller
                 $activeVersion->update(['status' => 'ARCHIVED']);
             }
 
-            $version = PositionKpiVersion::query()->create([
-                'id' => 'DEMO-POSITION-KPI-VERSION-'.Str::uuid(),
-                'position_id' => $position->id,
-                'version' => (int) PositionKpiVersion::query()->where('position_id', $position->id)->max('version') + 1,
-                'status' => 'ACTIVE',
-                'created_by_employee_id' => $employee->id,
-            ]);
+            $draftVersion = $activeVersion
+                ? null
+                : PositionKpiVersion::query()
+                    ->where('position_id', $position->id)
+                    ->where('status', 'DRAFT')
+                    ->lockForUpdate()
+                    ->orderByDesc('version')
+                    ->first();
+
+            if ($draftVersion) {
+                $draftVersion->items()->delete();
+                $draftVersion->update([
+                    'status' => 'ACTIVE',
+                    'created_by_employee_id' => $employee->id,
+                ]);
+                $version = $draftVersion;
+            } else {
+                $version = PositionKpiVersion::query()->create([
+                    'id' => 'DEMO-POSITION-KPI-VERSION-'.Str::uuid(),
+                    'position_id' => $position->id,
+                    'version' => (int) PositionKpiVersion::query()->where('position_id', $position->id)->max('version') + 1,
+                    'status' => 'ACTIVE',
+                    'created_by_employee_id' => $employee->id,
+                ]);
+            }
 
             $weightTotal = collect($validated['items'])->sum(fn (array $item): float => (float) $item['weight_percent']);
             $assignedWeight = 0.0;

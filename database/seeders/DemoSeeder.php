@@ -14,6 +14,7 @@ use App\Models\PerformanceContract;
 use App\Models\Position;
 use App\Models\ReviewEvent;
 use App\Services\DemoScoreCalculator;
+use App\Services\StafSistemJaringanKpiCatalog;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -341,7 +342,7 @@ class DemoSeeder extends Seeder
         };
 
         $units = [
-            'hq' => $make('DEMO-ORG-HQ', 'HQ-DEMO', 'Kantor Pusat Demo', 'HEAD_OFFICE'),
+            'hq' => $make('DEMO-ORG-HQ', 'HQ-DEMO', 'Kantor Pusat', 'HEAD_OFFICE'),
             'divisions' => [],
             'departments' => [],
             'subDepartments' => [],
@@ -385,7 +386,7 @@ class DemoSeeder extends Seeder
     private function createPositions(): void
     {
         $definitions = [
-            'ADMIN-KPI' => ['Admin KPI Demo', 'Admin KPI', 'ADMIN_KPI'],
+            'ADMIN-KPI' => ['Admin - SDM', 'Admin KPI', 'ADMIN_KPI'],
             'DIR' => ['Direksi Demo', 'Pimpinan', 'DIREKSI'],
             'KADIV' => ['Kepala Divisi Demo', 'Pusat', 'KEPALA_DIVISI'],
             'KABID' => ['Kepala Bidang Demo', 'Pusat', 'KEPALA_BIDANG'],
@@ -454,7 +455,7 @@ class DemoSeeder extends Seeder
             return $id;
         };
 
-        $add('DEMO-SDM-001', 'Admin KPI Demo 001', 'ADMIN-KPI', $units['hq']);
+        $add('DEMO-SDM-001', 'Admin - SDM', 'ADMIN-KPI', $units['hq']);
 
         $directors = [];
         for ($number = 1; $number <= 3; $number++) {
@@ -514,23 +515,42 @@ class DemoSeeder extends Seeder
                 continue;
             }
 
-            foreach ($catalog as $index => [$scoreType, $unit, $target, $weight]) {
+            $positionCatalog = $positionCode === 'STAF-PUSAT-OPS'
+                ? app(StafSistemJaringanKpiCatalog::class)->indicators()
+                : array_map(
+                    static fn (array $indicator, int $index): array => [
+                        'code' => sprintf('DEMO-%s-%02d', $positionCode, $index + 1),
+                        'name' => sprintf('Indikator Demo %02d', $index + 1),
+                        'score_type' => $indicator[0],
+                        'definition' => 'Definisi sintetis untuk mencoba alur pengisian KPI.',
+                        'unit' => $indicator[1],
+                        'target' => $indicator[2],
+                        'weight' => $indicator[3],
+                        'source_note' => 'Data contoh buatan; bukan sumber operasional bank.',
+                        'quality_flag' => $indicator[0] === 'Q',
+                        'application_note' => 'Aturan ini hanya untuk demo dan belum menjadi kebijakan KPI.',
+                    ],
+                    $catalog,
+                    array_keys($catalog),
+                );
+
+            foreach ($positionCatalog as $index => $indicator) {
                 $number = $index + 1;
                 $code = sprintf('DEMO-KPI-%s-%02d', $positionCode, $number);
                 $definitions[$positionCode][] = KpiDefinition::query()->create([
                     'id' => $code,
                     'position_id' => $positionId,
-                    'code' => $code,
+                    'code' => $indicator['code'],
                     'version' => 1,
-                    'name' => sprintf('Indikator Demo %02d', $number),
-                    'score_type' => $scoreType,
-                    'definition' => 'Definisi sintetis untuk mencoba alur pengisian KPI.',
-                    'unit' => $unit,
-                    'example_target' => $target,
-                    'weight' => $weight,
-                    'source_note' => 'Data contoh buatan; bukan sumber operasional bank.',
-                    'is_quality' => $scoreType === 'Q',
-                    'application_note' => 'Aturan ini hanya untuk demo dan belum menjadi kebijakan KPI.',
+                    'name' => $indicator['name'],
+                    'score_type' => $indicator['score_type'],
+                    'definition' => $indicator['definition'],
+                    'unit' => $indicator['unit'],
+                    'example_target' => $indicator['target'],
+                    'weight' => $indicator['weight'],
+                    'source_note' => $indicator['source_note'],
+                    'is_quality' => $indicator['quality_flag'],
+                    'application_note' => $indicator['application_note'],
                     'demo_only' => true,
                     'published' => true,
                 ]);

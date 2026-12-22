@@ -7,6 +7,8 @@ use App\Models\EmployeeRoleGrant;
 use App\Models\KpiDefinition;
 use App\Models\OrgUnit;
 use App\Models\Position;
+use App\Services\AccessRoleResolver;
+use App\Services\StafSistemJaringanKpiCatalog;
 use Illuminate\Database\Seeder;
 use RuntimeException;
 
@@ -30,16 +32,28 @@ class DemoRoleGrantSeeder extends Seeder
         $adminPosition = Position::query()->updateOrCreate(
             ['id' => 'DEMO-POS-ADMIN-KPI'],
             [
-                'name' => 'Admin KPI Demo',
+                'name' => 'Admin - SDM',
                 'group_name' => 'Admin KPI',
                 'access_role' => 'ADMIN_KPI',
                 'demo_only' => true,
             ],
         );
-        $admin->display_name = 'Admin KPI Demo 001';
+        $admin->display_name = 'Admin - SDM';
         $admin->save();
         $adminAssignment->position_id = $adminPosition->id;
         $adminAssignment->save();
+        EmployeeRoleGrant::query()->updateOrCreate(
+            ['employee_id' => $admin->id, 'access_role' => AccessRoleResolver::ROLE_ADMIN_MONITORING],
+            [
+                'id' => 'DEMO-ROLE-GRANT-SDM-001-MONITORING',
+                'active' => true,
+                'demo_only' => true,
+                'starts_at' => now()->startOfYear()->toDateString(),
+                'ends_at' => null,
+                'reason' => 'Akses Monitoring Penilaian diberikan khusus melalui RBAC demo.',
+                'granted_by_employee_id' => $admin->id,
+            ],
+        );
         Position::query()
             ->whereKey('DEMO-POS-SDM')
             ->where('demo_only', true)
@@ -86,33 +100,24 @@ class DemoRoleGrantSeeder extends Seeder
         $assignment->supervisor_employee_id = 'DEMO-KADIV-001';
         $assignment->save();
 
-        $definitions = [
-            ['A', 'unit_demo', 100, 0.20],
-            ['A', 'item_demo', 50, 0.20],
-            ['Q', '%_demo', 95, 0.15],
-            ['L', '%_demo', 10, 0.15],
-            ['Z', 'kejadian_demo', 0, 0.15],
-            ['A', 'item_demo', 20, 0.15],
-        ];
-
-        foreach ($definitions as $index => [$scoreType, $unit, $target, $weight]) {
+        foreach (app(StafSistemJaringanKpiCatalog::class)->indicators() as $index => $indicator) {
             $number = $index + 1;
             $code = sprintf('DEMO-KPI-STAF-PUSAT-OPS-%02d', $number);
             KpiDefinition::query()->updateOrCreate(
                 ['id' => $code],
                 [
                     'position_id' => $position->id,
-                    'code' => $code,
+                    'code' => $indicator['code'],
                     'version' => 1,
-                    'name' => sprintf('Indikator Demo %02d', $number),
-                    'score_type' => $scoreType,
-                    'definition' => 'Definisi sintetis untuk mencoba alur pengisian KPI.',
-                    'unit' => $unit,
-                    'example_target' => $target,
-                    'weight' => $weight,
-                    'source_note' => 'Data contoh buatan; bukan sumber operasional bank.',
-                    'is_quality' => $scoreType === 'Q',
-                    'application_note' => 'Aturan ini hanya untuk demo dan belum menjadi kebijakan KPI.',
+                    'name' => $indicator['name'],
+                    'score_type' => $indicator['score_type'],
+                    'definition' => $indicator['definition'],
+                    'unit' => $indicator['unit'],
+                    'example_target' => $indicator['target'],
+                    'weight' => $indicator['weight'],
+                    'source_note' => $indicator['source_note'],
+                    'is_quality' => $indicator['quality_flag'],
+                    'application_note' => $indicator['application_note'],
                     'demo_only' => true,
                     'published' => true,
                 ],

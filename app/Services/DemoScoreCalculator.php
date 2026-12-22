@@ -2,13 +2,20 @@
 
 namespace App\Services;
 
+use App\Models\AssessmentScoreWeight;
+use App\Models\AttitudeCriterion;
 use App\Models\PerformanceContract;
+use Illuminate\Database\Eloquent\Collection;
 
 class DemoScoreCalculator
 {
     private const MIN_VALID_WEIGHT = 0.7;
 
     private const CAP_A = 100.0;
+
+    private ?Collection $attitudeCriteriaCache = null;
+
+    private ?AssessmentScoreWeight $assessmentScoreWeightCache = null;
 
     public function recalculate(PerformanceContract $contract): array
     {
@@ -72,30 +79,92 @@ class DemoScoreCalculator
         }
 
         $ratings = data_get($contract->behavior_evaluation, 'ratings', []);
-        $behaviorKeys = ['integrity', 'service', 'teamwork', 'compliance', 'responsibility'];
-        $behaviorComplete = collect($behaviorKeys)->every(
-            fn (string $key): bool => isset($ratings[$key]) && (int) $ratings[$key] >= 1 && (int) $ratings[$key] <= 5,
+        $criteria = $this->attitudeCriteria();
+        $attitudeComplete = $criteria->isNotEmpty();
+        $attitudeTotal = 0;
+        $attitudeMaximum = 0;
+
+        foreach ($criteria as $criterion) {
+            $maximum = (int) $criterion->rubrics->max('score');
+            $rating = $ratings[$criterion->code] ?? null;
+            $attitudeMaximum += $maximum;
+
+            if (! array_key_exists($criterion->code, $ratings)
+                || ! $criterion->rubrics->contains(fn ($rubric): bool => (int) $rubric->score === (int) $rating)) {
+                $attitudeComplete = false;
+
+                continue;
+            }
+
+            $attitudeTotal += (int) $rating;
+        }
+
+        $legacyCriteria = $criteria->filter(fn (AttitudeCriterion $criterion): bool => filled($criterion->legacy_key));
+        $legacyComplete = $legacyCriteria->isNotEmpty();
+        $legacyTotal = 0;
+        $legacyMaximum = 0;
+
+        foreach ($legacyCriteria as $criterion) {
+            $legacyKey = $criterion->legacy_key;
+            $maximum = (int) $criterion->rubrics->max('score');
+            $rating = $ratings[$legacyKey] ?? null;
+            $legacyMaximum += $maximum;
+
+            if (! array_key_exists($legacyKey, $ratings)
+                || ! $criterion->rubrics->contains(fn ($rubric): bool => (int) $rubric->score === (int) $rating)) {
+                $legacyComplete = false;
+
+                continue;
+            }
+
+            $legacyTotal += (int) $rating;
+        }
+
+        $behaviorScore = $attitudeComplete && $attitudeMaximum > 0
+            ? round($attitudeTotal / $attitudeMaximum * 100, 2)
+            : ($legacyComplete && $legacyMaximum > 0 ? round($legacyTotal / $legacyMaximum * 100, 2) : null);
+        $weights = $this->assessmentScoreWeightCache ??= AssessmentScoreWeight::query()->firstOrCreate(
+            ['id' => 'GLOBAL'],
+            ['kpi_percent' => 70, 'attitude_percent' => 30],
         );
-        $behaviorScore = $behaviorComplete
-            ? round(array_sum(array_map(fn (string $key): int => (int) $ratings[$key], $behaviorKeys)) / (count($behaviorKeys) * 5) * 100, 2)
-            : null;
         $finalScore = $kpiScore !== null && $behaviorScore !== null
-            ? round($kpiScore * 0.8 + $behaviorScore * 0.2, 2)
+            ? round(
+                $kpiScore * ((int) $weights->kpi_percent / 100)
+                + $behaviorScore * ((int) $weights->attitude_percent / 100),
+                2,
+            )
             : null;
+        $rating = match (true) {
+            $finalScore === null => null,
+            $finalScore > 100 => 'A',
+            $finalScore >= 91 => 'B',
+            $finalScore >= 81 => 'C',
+            $finalScore >= 70 => 'D',
+            default => 'E',
+        };
+        $ratingLabel = match ($rating) {
+            'A' => 'MEMUASKAN',
+            'B' => 'BAIK',
+            'C' => 'CUKUP',
+            'D' => 'KURANG',
+            'E' => 'SANGAT KURANG',
+            default => null,
+        };
 
         return [
             'kpi_score' => $kpiScore,
             'behavior_score' => $behaviorScore,
             'final_score' => $finalScore,
-            'rating' => null,
+            'rating' => $rating,
+            'rating_label' => $ratingLabel,
             'valid_weight' => round($validWeight, 4),
             'total_weight' => round($totalWeight, 4),
             'pending_items' => $pendingCount,
             'formula_version' => $contract->cycle?->formula_version ?? 'demo-prototype-v1',
             'demo_only' => true,
             'message' => $message ?? ($behaviorScore === null
-                ? 'Lima indikator perilaku belum lengkap.'
-                : 'Nilai akhir memakai bobot KPI 80% dan perilaku 20%.'),
+                ? 'Nilai sikap belum lengkap.'
+                : "Nilai akhir memakai bobot KPI {$weights->kpi_percent}% dan sikap {$weights->attitude_percent}%."),
             'item_scores' => $itemScores,
         ];
     }
@@ -105,6 +174,16 @@ class DemoScoreCalculator
         return is_array($evidence) && collect($evidence)->contains(
             fn ($item) => is_array($item) && filled($item['label'] ?? null) && filled($item['reference'] ?? null),
         );
+    }
+
+    private function attitudeCriteria(): Collection
+    {
+        return $this->attitudeCriteriaCache ??= AttitudeCriterion::query()
+            ->active()
+            ->with('rubrics')
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
     }
 
     private function scoreItem(string $type, float $target, float $actual): ?float

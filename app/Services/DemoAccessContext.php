@@ -27,10 +27,12 @@ class DemoAccessContext
         return [
             'id' => $employee->id,
             'employee_id' => $employee->id,
-            'display_name' => $role === 'ADMIN_KPI' ? 'Admin KPI' : $employee->display_name,
+            'display_name' => $role === 'ADMIN_KPI' ? 'Admin - SDM' : $employee->display_name,
             'access_role' => $role,
             'access_roles' => $accessRoles,
             'position_name' => $assignment->position->name,
+            'position_code' => $assignment->position->simpeg_code,
+            'group_jabatan' => $assignment->position->group_name,
             'org_unit_id' => $assignment->org_unit_id,
             'org_unit_name' => $assignment->orgUnit->name,
             'scope_org_unit_ids' => $this->scopeIds($employee, $assignment),

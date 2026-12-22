@@ -3,12 +3,18 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Employee;
+use App\Models\KpiCycle;
 use App\Services\DemoAccessContext;
+use App\Services\SimpegApiClient;
+use App\Services\SimpegApiException;
+use App\Services\SimpegPositionCatalogSynchronizer;
 use App\Services\SsoProfileProvisioner;
 use App\Services\SsoSessionEstablisher;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 
 class SsoLoginController extends Controller
@@ -16,6 +22,8 @@ class SsoLoginController extends Controller
     public function store(
         Request $request,
         DemoAccessContext $context,
+        SimpegApiClient $simpeg,
+        SimpegPositionCatalogSynchronizer $positionCatalog,
         SsoProfileProvisioner $profiles,
         SsoSessionEstablisher $sessions,
     ): JsonResponse {
@@ -45,6 +53,7 @@ class SsoLoginController extends Controller
                 ->post($baseUrl.'/api/auth/login', [
                     'id_peg' => $validated['id_peg'],
                     'password' => $validated['password'],
+                    'type' => config('services.sso.login_type', 'prod'),
                 ]);
 
             $loginStatus = $loginResponse->json('status');
@@ -85,13 +94,79 @@ class SsoLoginController extends Controller
             if (! is_string($subject) || trim($subject) === '') {
                 return $this->failure('Profil dari layanan identitas belum memuat employee_id.', 502, 'SSO_SUBJECT_MISSING');
             }
+            if (! hash_equals(trim($validated['id_peg']), trim($subject))) {
+                return $this->failure('ID pegawai pada profil SSO tidak sesuai dengan akun yang dimasukkan.', 403, 'SSO_SUBJECT_MISMATCH');
+            }
 
             $issuer = (string) (config('services.sso.issuer') ?: $baseUrl);
-            $identity = $profiles->provision($issuer, $profile);
+            $today = now()->toDateString();
+            try {
+                $currentHierarchy = $simpeg->employeeHierarchy($subject, $today);
+            } catch (SimpegApiException $exception) {
+                if ($this->canUseExistingIdentity($exception)) {
+                    $employee = $sessions->establishFromVerifiedIdentity($request, $issuer, $subject);
+                    if (! $employee) {
+                        $identity = $profiles->provision($issuer, $profile);
+                        if ($identity) {
+                            $employee = $sessions->establishFromVerifiedIdentity($request, $issuer, $subject);
+                        }
+                    }
+
+                    if ($employee) {
+                        return $this->authenticatedResponse($request, $employee, $accessToken, $context);
+                    }
+
+                    return $this->failure(
+                        'Login SSO berhasil, tetapi profil KPI lokal belum dapat dibuat. Periksa data nama, jabatan, unit, dan cabang pada profil SSO.',
+                        403,
+                        'SSO_PROFILE_MAPPING_FAILED',
+                    );
+                }
+
+                throw $exception;
+            }
+
+            $hierarchiesByDate = [$today => $currentHierarchy];
+            $currentStatus = trim((string) data_get($hierarchiesByDate[$today], 'pegawai.status_aktif_saat_ini', ''));
+            if ($currentStatus !== '1') {
+                return $this->failure('Status pegawai pada SIMPEG tidak aktif.', 403, 'SIMPEG_EMPLOYEE_INACTIVE');
+            }
+
+            $employee = $sessions->establishFromVerifiedIdentity($request, $issuer, $subject);
+            if ($employee) {
+                return $this->authenticatedResponse($request, $employee, $accessToken, $context);
+            }
+
+            $positionCatalog->synchronize();
+            $cycleDates = KpiCycle::query()
+                ->where('demo_only', true)
+                ->where('status', 'OPEN')
+                ->whereDate('starts_at', '<=', $today)
+                ->get(['starts_at'])
+                ->map(fn (KpiCycle $cycle): string => $cycle->starts_at->toDateString())
+                ->unique()
+                ->values();
+            foreach ($cycleDates as $asOf) {
+                if ($asOf === $today) {
+                    continue;
+                }
+
+                try {
+                    $hierarchiesByDate[$asOf] = $simpeg->employeeHierarchy($subject, $asOf);
+                } catch (SimpegApiException $exception) {
+                    if (! $this->isHistoricalPlacementUnavailable($exception)) {
+                        throw $exception;
+                    }
+
+                    // A new hire may not have a placement effective when an older cycle began.
+                }
+            }
+
+            $identity = $profiles->provision($issuer, $profile, $hierarchiesByDate, $today);
 
             if (! $identity) {
                 return $this->failure(
-                    'Profil SSO sudah terbaca, tetapi identitas KPI tidak dapat dibuat. Pastikan employee_id aktif dan profil memuat nama, jabatan, unit kerja, serta kantor/cabang.',
+                    'Profil SSO sudah terbaca, tetapi identitas KPI tidak dapat dibuat. Pastikan pegawai aktif dan memiliki penempatan efektif pada tanggal periode KPI di SIMPEG.',
                     403,
                     'SSO_PROFILE_MAPPING_FAILED',
                 );
@@ -102,9 +177,9 @@ class SsoLoginController extends Controller
                 return $this->failure('Identitas KPI tidak aktif atau penugasan utamanya sudah berakhir.', 403, 'SSO_IDENTITY_INACTIVE');
             }
 
-            return response()->json([
-                'data' => $context->for($employee) + ['auth_source' => 'SSO'],
-            ]);
+            return $this->authenticatedResponse($request, $employee, $accessToken, $context);
+        } catch (SimpegApiException $exception) {
+            return $this->failure($exception->getMessage(), $exception->httpStatus, $exception->errorCode);
         } catch (ConnectionException $exception) {
             $detail = strtolower($exception->getMessage());
             $certificateFailure = str_contains($detail, 'certificate')
@@ -132,5 +207,34 @@ class SsoLoginController extends Controller
                 'message' => $message,
             ],
         ], $status);
+    }
+
+    private function isHistoricalPlacementUnavailable(SimpegApiException $exception): bool
+    {
+        return $exception->httpStatus === 422
+            && in_array($exception->errorCode, ['SIMPEG_PLACEMENT_NOT_FOUND', 'SIMPEG_API_FAILED'], true);
+    }
+
+    private function canUseExistingIdentity(SimpegApiException $exception): bool
+    {
+        return in_array($exception->errorCode, [
+            'SIMPEG_PLACEMENT_NOT_FOUND',
+            'SIMPEG_API_FAILED',
+            'SIMPEG_NOT_CONFIGURED',
+            'SIMPEG_UNAVAILABLE',
+        ], true);
+    }
+
+    private function authenticatedResponse(
+        Request $request,
+        Employee $employee,
+        string $accessToken,
+        DemoAccessContext $context,
+    ): JsonResponse {
+        $request->session()->put('sso_access_token', Crypt::encryptString($accessToken));
+
+        return response()->json([
+            'data' => $context->for($employee) + ['auth_source' => 'SSO'],
+        ]);
     }
 }

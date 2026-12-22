@@ -18,7 +18,7 @@ class SsoSessionEstablisher
 
         if (! $identity || ! $employee) {
             Auth::guard('web')->logout();
-            $request->session()->forget('sso_identity_id');
+            $request->session()->forget(['sso_identity_id', 'sso_access_token']);
             $request->session()->regenerate();
 
             return null;

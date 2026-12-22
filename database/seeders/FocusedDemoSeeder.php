@@ -4,10 +4,13 @@ namespace Database\Seeders;
 
 use App\Models\Assignment;
 use App\Models\Employee;
+use App\Models\EmployeeRoleGrant;
 use App\Models\KpiCycle;
 use App\Models\KpiDefinition;
 use App\Models\OrgUnit;
 use App\Models\Position;
+use App\Services\AccessRoleResolver;
+use App\Services\PositionKpiVersionService;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -30,11 +33,12 @@ class FocusedDemoSeeder extends Seeder
             $positions = $this->createPositions();
             $this->call(OrganizationPositionCatalogSeeder::class);
             $this->createPeople($units, $positions);
+            $this->createMenuRoleGrants();
             $this->createDefinitions($positions);
             $this->createCycle();
         });
 
-        $this->command?->info('Data KCU Utama siap: 4 unit, jabatan Pusat/Wilayah/Cabang tersedia, 7 pegawai, 24 indikator, 1 periode, tanpa penilaian awal.');
+        $this->command?->info('Data Admin - SDM di Kantor Pusat dan KCU Utama siap: 5 unit, 7 pegawai, 24 indikator, 1 periode, tanpa penilaian awal.');
     }
 
     private function clearDemoData(): void
@@ -76,18 +80,19 @@ class FocusedDemoSeeder extends Seeder
             return $id;
         };
 
-        $branch = $make('DEMO-ORG-KCU-001', 'KCU-001', 'KCU Utama', 'BRANCH');
+        $headOffice = $make('DEMO-ORG-HQ', 'HQ-DEMO', 'Kantor Pusat', 'HEAD_OFFICE');
+        $branch = $make('DEMO-ORG-KCU-001', 'KCU-001', 'KCU Utama', 'BRANCH', $headOffice);
         $operations = $make('DEMO-ORG-KCU-OPS', 'KCU-OPS', 'Bidang Operasional', 'DEPARTMENT', $branch);
         $marketing = $make('DEMO-ORG-KCU-MKT', 'KCU-MKT', 'Bidang Pemasaran', 'DEPARTMENT', $branch);
         $credit = $make('DEMO-ORG-KCU-CREDIT', 'KCU-KREDIT', 'Sub Bidang Kredit', 'SUB_DEPARTMENT', $marketing);
 
-        return compact('branch', 'operations', 'marketing', 'credit');
+        return compact('headOffice', 'branch', 'operations', 'marketing', 'credit');
     }
 
     private function createPositions(): array
     {
         $definitions = [
-            'ADMIN-KPI' => ['Admin KPI', 'Administrasi', 'ADMIN_KPI'],
+            'ADMIN-KPI' => ['Admin - SDM', 'Administrasi', 'ADMIN_KPI'],
             'KACAB' => ['Kepala Cabang', 'Pimpinan Cabang', 'KEPALA_CABANG'],
             'KABID-OPS' => ['Kepala Bidang Operasional', 'Operasional', 'KEPALA_BIDANG'],
             'KABID-MKT' => ['Kepala Bidang Pemasaran', 'Pemasaran', 'KEPALA_BIDANG'],
@@ -115,7 +120,7 @@ class FocusedDemoSeeder extends Seeder
     private function createPeople(array $units, array $positions): void
     {
         $people = [
-            ['DEMO-SDM-001', 'Admin KPI', 'ADMIN-KPI', 'branch', null],
+            ['DEMO-SDM-001', 'Admin - SDM', 'ADMIN-KPI', 'headOffice', null],
             ['DEMO-KACAB-001', 'Kepala Cabang', 'KACAB', 'branch', null],
             ['DEMO-KABID-OPS-001', 'Kepala Bidang Operasional', 'KABID-OPS', 'operations', 'DEMO-KACAB-001'],
             ['DEMO-KABID-001', 'Kepala Bidang Pemasaran', 'KABID-MKT', 'marketing', 'DEMO-KACAB-001'],
@@ -145,6 +150,20 @@ class FocusedDemoSeeder extends Seeder
                 'demo_only' => true,
             ]);
         }
+    }
+
+    private function createMenuRoleGrants(): void
+    {
+        EmployeeRoleGrant::query()->create([
+            'id' => 'DEMO-ROLE-GRANT-SDM-001-MONITORING',
+            'employee_id' => 'DEMO-SDM-001',
+            'access_role' => AccessRoleResolver::ROLE_ADMIN_MONITORING,
+            'active' => true,
+            'demo_only' => true,
+            'starts_at' => now()->startOfYear()->toDateString(),
+            'reason' => 'Akses Monitoring Penilaian diberikan khusus melalui RBAC demo.',
+            'granted_by_employee_id' => 'DEMO-SDM-001',
+        ]);
     }
 
     private function createDefinitions(array $positions): void
@@ -210,6 +229,19 @@ class FocusedDemoSeeder extends Seeder
                 ]);
             }
         }
+
+        $versions = app(PositionKpiVersionService::class);
+        foreach ($catalogByPosition as $positionCode => $catalog) {
+            $position = Position::query()->find($positions[$positionCode]);
+            if (! $position) {
+                throw new RuntimeException('Jabatan dummy KPI tidak ditemukan: '.$positionCode);
+            }
+
+            $version = $versions->activeForPosition($position);
+            if (! $version || $version->items->count() !== count($catalog)) {
+                throw new RuntimeException('Paket KPI dummy tidak berhasil diaktifkan: '.$position->name);
+            }
+        }
     }
 
     private function createCycle(): void
@@ -220,7 +252,7 @@ class FocusedDemoSeeder extends Seeder
             'id' => 'DEMO-CYCLE-'.now()->format('Ym'),
             'name' => now()->translatedFormat('F Y'),
             'cadence' => 'MONTHLY',
-            'formula_version' => 'kpi-80-20-v1',
+            'formula_version' => 'assessment-weights-configurable-v1',
             'starts_at' => $startsAt->toDateString(),
             'ends_at' => now()->endOfMonth()->toDateString(),
             'status' => 'OPEN',

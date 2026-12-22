@@ -1,0 +1,74 @@
+[
+ {
+  "nama": "Clean",
+  "legacy_key": "integrity",
+  "definisi": "Integritas, kehati-hatian tinggi, & bebas pelanggaran/fraud.",
+  "rubrik": [
+   "Menunjukkan integritas yang sangat kurang, sering mengabaikan prinsip kehati-hatian, sering terlibat dalam pelanggaran yang mempengaruhi keuangan perusahaan atau fraud.",
+   "Sering kali kurang dalam menunjukkan integritas, terkadang mengabaikan prinsip kehati-hatian, sesekali melimpahkan pekerjaan yang menjadi tanggung jawabnya kepada rekan kerja atau bawahan. Kurang menjaga kualitas pekerjaannya.",
+   "Menunjukkan integritas yang cukup dalam melaksanakan tugas, namun terkadang masih ada kekurangan dalam proses prosedural pelaksanaan tugas, terkadang melakukan kesalahan administrasi yang memerlukan waktu dalam memperbaikinya.",
+   "Secara konsisten melaksanakan tugas dengan kehati-hatian yang tinggi, terdapat kesalahan minor yang jarang terjadi namun masih menunjukan integritas yang tinggi dan kemauan dalam perbaikan.",
+   "Secara konsisten melaksanakan tugas dengan kehati-hatian yang tinggi, tidak pernah terlibat dalam kesalahan atau pelanggaran, menunjukan integritas yang tinggi, memastikan area tanggung jawabnya berjalan dengan benar dan optimal."
+  ]
+ },
+ {
+  "nama": "Confident",
+  "legacy_key": null,
+  "definisi": "Percaya diri menghadapi situasi kompleks, proaktif, & inovatif.",
+  "rubrik": [
+   "Sering meragukan kemampuan diri sendiri, sering membutuhkan arahan dan konfirmasi berulang dari atasan atau rekan kerja, cenderung menghindari mengambil keputusan atau inisiatif, sikapnya pasif dalam diskusi atau pertemuan internal.",
+   "Mulai menunjukkan keyakinan dalam menjalankan tugas rutin dengan bimbingan minimal, berani menyampaikan pendapat walaupun belum penuh yakin, tapi masih berhati-hati, memiliki sikap terbuka untuk belajar dan menerima kritik.",
+   "Mampu menyelesaikan pekerjaan dengan baik tanpa banyak arahan, berani berbicara di depan tim dan memberikan kontribusi ide-ide, mengambil inisiatif untuk mencari solusi dan meningkatkan pelayanan nasabah, memiliki keyakinan yang stabil walaupun menghadapi tantangan atau masalah.",
+   "Berani mengambil keputusan penting dalam situasi sulit dengan pertimbangan matang, menjadi panutan dan sumber inspirasi bagi rekan kerja dalam hal sikap kerja positif, aktif memimpin proyek atau tim dengan sikap optimis dan percaya diri.",
+   "Memiliki rasa percaya diri yang tinggi dan stabil dalam menghadapi segala situasi kompleks, secara proaktif dan secara teratur mengidentifikasi serta mengambil kesempatan untuk memberikan nilai tambah di hasil pekerjaannya, pro aktif dalam memberikan saran pengembangan dan menunjukan tindakan nyata dalam mewujudkannya, mampu menginspirasi perubahan inovatif dan meningkatkan reputasi perusahaan di masyarakat."
+  ]
+ },
+ {
+  "nama": "Customer Focus",
+  "legacy_key": "service",
+  "definisi": "Mengutamakan kepuasan, loyalitas, & solusi terbaik bagi nasabah.",
+  "rubrik": [
+   "Seringkali gagal dalam mengenal dan memahami kebutuhan nasabah, menyebabkan keluhan dari nasabah, administrasi dan verifikasi dokumen sering mengalami kesalahan yang berpotensi merugikan nasabah dan perusahaan, tidak dapat menangani permasalahan yang ada dengan efektif.",
+   "Melakukan fungsi dasar pekerjaannya, namun sering memerlukan pengawasan dan motivasi untuk fokus pada kebutuhan pelanggan. Kurang aktif dalam menggali kebutuhan pelanggan dan seringkali hanya menanggapi ketika ada permintaan dari nasabah.",
+   "Memenuhi ekspektasi dalam memenuhi tugas, namun terkadang memerlukan dorongan untuk mengambil inisiatif lebih dalam pemenuhan kebutuhan khusus pelanggan. Melaksanakan tugas dan tanggung jawab dasar tanpa kesalahan signifikan, tapi kurang inovasi dalam layanan.",
+   "Secara aktif menghimpun umpan balik dari nasabah dan menggunakan informasi tersebut untuk memperbaiki layanan serta produk secara terus menerus. Menunjukkan komitmen yang kuat terhadap pemeliharaan nasabah dengan menjaga komunikasi yang efektif dan menjawab kebutuhan nasabah secara tepat waktu.",
+   "Mendorong upaya untuk meningkatkan pengalaman nasabah secara menyeluruh, menginspirasi tim untuk selalu mengutamakan kepuasan dan loyalitas nasabah, berkontribusi dalam pengembangan kebijakan perusahaan yang berorientasi pada pelanggan, menunjukan solusi inovatif dalam setiap kendala konsumen, proaktif dalam memahami kebutuhan khusus dan preferensi nasabah."
+  ]
+ },
+ {
+  "nama": "Compliance",
+  "legacy_key": "compliance",
+  "definisi": "Kepatuhan penuh terhadap regulasi perbankan (OJK) & Ketentuan internal & PKPB",
+  "rubrik": [
+   "Sering melanggar aturan perusahaan secara sengaja atau karena kelalaian, menyebabkan risiko hukum, keamanan, atau reputasi terhadap perusahaan, tidak mengikuti instruksi atasan dan mengabaikan pelatihan penting, membutuhkan tindakan tegas dan perbaikan serius untuk mengubah perilaku.",
+   "Sering mengabaikan beberapa aturan atau prosedur kecil tanpa konsekuensi langsung, kadang melakukan tindakan yang berisiko terhadap pelanggaran kebijakan perusahaan, memerlukan pengawasan dan pembinaan lebih untuk meningkatkan kepatuhan, kurang disiplin dalam mengikuti pelatihan atau pedoman baru.",
+   "Mematuhi aturan dasar dan prosedur yang diarahkan oleh atasan atau standar minimum perusahaan, terkadang memerlukan pengingat untuk mengikuti kebijakan baru atau tidak umum, melaksanakan tugas sesuai instruksi tanpa inisiatif dalam meningkatkan kepatuhan, kadang terjadi pelanggaran kecil akibat kurang perhatian atau pemahaman.",
+   "Mematuhi aturan dan prosedur secara konsisten dalam aktivitas sehari-hari, memiliki kesadaran yang tinggi akan pentingnya kepatuhan untuk reputasi dan keamanan perusahaan, mengikuti pelatihan dan pembaruan kebijakan secara teratur, jarang melakukan kesalahan yang terkait dengan pelanggaran aturan.",
+   "Secara konsisten menunjukkan kepatuhan yang tinggi terhadap semua regulasi dan kebijakan internal, proaktif mengingatkan rekan kerja tentang pentingnya kepatuhan, berperan aktif dalam mendukung penerapan kebijakan dengan sikap positif, melaporkan pelanggaran atau potensi risiko dengan tanggung jawab tinggi."
+  ]
+ },
+ {
+  "nama": "Community Care",
+  "legacy_key": "teamwork",
+  "definisi": "Kepedulian sosial, empati tinggi, & kolaborasi positif dengan tim.",
+  "rubrik": [
+   "Tidak pernah atau menolak berpartisipasi dalam kegiatan sosial dan program keberlanjutan, sikap acuh tak acuh terhadap permasalahan komunitas atau rekan kerja, membuat lingkungan kerja kurang harmonis karena kurangnya kepedulian, tidak menunjukkan rasa tanggung jawab sosial yang diperlukan dalam perusahaan perbankan.",
+   "Jarang berpartisipasi dalam kegiatan sosial perusahaan, kurang responsif terhadap kebutuhan dan masalah komunitas sekitar maupun rekan kerja, tidak menunjukkan inisiatif maupun dukungan terhadap program community care, sering mengabaikan kesempatan untuk membantu lingkungan sekitar.",
+   "Mengikuti kegiatan sosial sesuai arahan perusahaan tanpa inisiatif tambahan, menunjukkan sikap sopan dan peduli pada rekan kerja serta lingkungan sekitar, kadang memberikan bantuan jika diminta atau dalam situasi darurat, kepedulian masih terbatas dan belum menjadi bagian aktif dari budaya kerja.",
+   "Secara rutin berpartisipasi dalam kegiatan sosial dan mendukung program perusahaan untuk komunitas, menunjukkan perhatian dan membantu rekan kerja dalam situasi yang memerlukan dukungan, memahami pentingnya peran perusahaan dalam bertanggung jawab sosial dan mulai menerapkannya, bersedia memberikan waktu dan tenaga secara sukarela untuk kegiatan yang bermanfaat bagi komunitas.",
+   "Menginisiasi dan terlibat aktif dalam kegiatan sosial dan program keberlanjutan perusahaan yang berdampak positif untuk komunitas, menunjukkan empati tinggi dan sikap proaktif membantu rekan kerja, konsisten menyuarakan dan menerapkan nilai-nilai tanggung jawab sosial dalam pekerjaan sehari-hari, mendorong partisipasi tim dan memberikan ide konkret untuk kegiatan community care."
+  ]
+ },
+ {
+  "nama": "Pursuit of Excellent",
+  "legacy_key": "responsibility",
+  "definisi": "Standar kerja tinggi, inovasi berkelanjutan, & melampaui target.",
+  "rubrik": [
+   "Tidak menunjukkan usaha untuk memperbaiki atau meningkatkan hasil kerja, mengabaikan standar dan prosedur yang ada, bahkan melakukan pekerjaan secara ceroboh, tidak mengikuti pelatihan atau pembelajaran yang dianjurkan, menimbulkan risiko kesalahan dan menurunkan kualitas layanan perusahaan.",
+   "Seringkali hanya melakukan pekerjaan seadanya tanpa upaya peningkatan mutu, kurang antusias dalam menerima tugas-tugas baru atau dalam mengikuti pelatihan, kadang tidak tepat waktu atau hasil kerja tidak memenuhi standar yang diharapkan, mengabaikan peluang untuk belajar dan berkembang.",
+   "Melaksanakan tugas sesuai standar yang sudah ditentukan tanpa inisiatif tambahan, menerima masukan untuk perbaikan, namun kurang proaktif dalam pengembangan diri, menyelesaikan pekerjaan tepat waktu dengan kualitas sesuai harapan minimum, kinerja stabil namun belum menunjukkan usaha signifikan untuk keunggulan.",
+   "Menetapkan standar kerja yang baik dan konsisten berusaha mencapai hasil optimal, menerapkan pembelajaran dari pengalaman dan pelatihan untuk peningkatan kualitas, mengusulkan perbaikan dan mengikuti prosedur dengan seksama, kinerja secara umum memenuhi dan kadang melebihi target yang ditetapkan.",
+   "Selalu menetapkan standar tinggi untuk diri sendiri dan hasil kerja, aktif mencari cara baru dan inovasi untuk meningkatkan proses dan layanan, mendorong tim untuk terus belajar dan berkembang demi mencapai keunggulan, konsisten menunjukkan kinerja yang melebihi target dan ekspektasi perusahaan."
+  ]
+ }
+]

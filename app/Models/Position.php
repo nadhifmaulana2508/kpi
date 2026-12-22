@@ -10,7 +10,7 @@ class Position extends Model
 {
     use UsesStringId;
 
-    protected $fillable = ['id', 'name', 'group_name', 'access_role', 'demo_only'];
+    protected $fillable = ['id', 'simpeg_code', 'name', 'group_name', 'access_role', 'demo_only'];
 
     protected function casts(): array
     {

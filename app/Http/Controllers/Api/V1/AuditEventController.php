@@ -17,9 +17,9 @@ class AuditEventController extends Controller
     public function recordMenuAccess(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'menu_key' => ['required', 'string', 'in:overview,mine,reviews,assignment,periods,history,monitoring,catalog,mapping,positionKpis,positions,ssoMappings,audit,comparison,auditLog,mine-kpi,mine-behavior,mine-approval,mine-history'],
+            'menu_key' => ['required', 'string', 'in:overview,mine,reviews,assignment,periods,history,monitoring,performanceSummary,catalog,mapping,positionKpis,positions,ssoMappings,audit,comparison,auditLog,mine-kpi,mine-behavior,mine-approval,mine-history'],
             'menu_label' => ['required', 'string', 'max:120'],
-            'previous_menu' => ['nullable', 'string', 'in:overview,mine,reviews,assignment,periods,history,monitoring,catalog,mapping,positionKpis,positions,ssoMappings,audit,comparison,auditLog,mine-kpi,mine-behavior,mine-approval,mine-history'],
+            'previous_menu' => ['nullable', 'string', 'in:overview,mine,reviews,assignment,periods,history,monitoring,performanceSummary,catalog,mapping,positionKpis,positions,ssoMappings,audit,comparison,auditLog,mine-kpi,mine-behavior,mine-approval,mine-history'],
             'previous_menu_label' => ['nullable', 'string', 'max:120'],
         ]);
 

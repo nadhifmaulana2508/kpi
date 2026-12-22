@@ -2,15 +2,18 @@
 
 namespace App\Services;
 
+use App\Models\Assignment;
 use App\Models\Employee;
 use App\Models\PerformanceContract;
+use Illuminate\Database\Eloquent\Builder;
 
 class ReviewerChainResolver
 {
     public function resolve(PerformanceContract $contract): array
     {
         $subject = $contract->employee;
-        $assignment = $subject?->activeAssignment()->demoOnly()->first();
+        $asOf = $contract->cycle?->starts_at?->toDateString() ?? now()->toDateString();
+        $assignment = $subject ? $this->assignmentAt($subject, $asOf) : null;
         $nextEmployeeId = $assignment?->supervisor_employee_id;
         $slots = ['P1' => null, 'P2' => null];
         $seen = $subject ? [$subject->id => true] : [];
@@ -28,13 +31,12 @@ class ReviewerChainResolver
                 break;
             }
 
-            $activeAssignment = $reviewer->activeAssignment()->demoOnly()->with('position')->first();
-            $latestAssignment = $activeAssignment ?? $reviewer->assignments()
-                ->demoOnly()
-                ->with('position')
-                ->orderByDesc('starts_at')
-                ->first();
-            $role = $activeAssignment && $reviewer->active ? $activeAssignment->position?->access_role : null;
+            $reviewerAssignment = $this->assignmentAt($reviewer, $asOf);
+            if (! $reviewerAssignment) {
+                break;
+            }
+
+            $role = $reviewer->active ? $reviewerAssignment->position?->access_role : null;
             if ($role && in_array($role, ['DIREKSI', 'KEPALA_DIVISI', 'KEPALA_BIDANG', 'KEPALA_CABANG', 'KORWIL'], true)) {
                 if ($slots['P1'] === null) {
                     $slots['P1'] = $reviewer;
@@ -43,12 +45,32 @@ class ReviewerChainResolver
                 }
             }
 
-            $nextEmployeeId = $latestAssignment?->supervisor_employee_id;
+            $nextEmployeeId = $reviewerAssignment->supervisor_employee_id;
             if ($slots['P1'] !== null && $slots['P2'] !== null) {
                 break;
             }
         }
 
         return $slots;
+    }
+
+    public function positionNameAt(?Employee $employee, string $asOf): ?string
+    {
+        return $employee ? $this->assignmentAt($employee, $asOf)?->position?->name : null;
+    }
+
+    private function assignmentAt(Employee $employee, string $asOf): ?Assignment
+    {
+        return $employee->assignments()
+            ->demoOnly()
+            ->where('is_primary', true)
+            ->whereDate('starts_at', '<=', $asOf)
+            ->where(fn (Builder $query): Builder => $query
+                ->whereNull('ends_at')
+                ->orWhereDate('ends_at', '>=', $asOf))
+            ->with('position')
+            ->orderByDesc('starts_at')
+            ->orderByDesc('id')
+            ->first();
     }
 }

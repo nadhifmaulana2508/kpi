@@ -13,7 +13,10 @@ use Illuminate\Support\Str;
 
 class SsoProfileProvisioner
 {
-    public function __construct(private readonly SsoIdentityResolver $identities) {}
+    public function __construct(
+        private readonly SsoIdentityResolver $identities,
+        private readonly SimpegAssignmentSynchronizer $assignments,
+    ) {}
 
     /**
      * Create a local KPI identity from an already verified whoami profile.
@@ -21,8 +24,20 @@ class SsoProfileProvisioner
      *
      * @param  array<string, mixed>  $profile
      */
-    public function provision(string $issuer, array $profile): ?SsoIdentity
-    {
+    public function provision(
+        string $issuer,
+        array $profile,
+        array $hierarchiesByDate = [],
+        ?string $currentAsOf = null,
+    ): ?SsoIdentity {
+        $currentAsOf ??= now()->toDateString();
+        $currentHierarchy = $hierarchiesByDate[$currentAsOf] ?? null;
+        $hasVerifiedActiveHierarchy = trim((string) data_get($currentHierarchy, 'pegawai.status_aktif_saat_ini', '')) === '1';
+
+        if ($hierarchiesByDate !== [] && ! $hasVerifiedActiveHierarchy) {
+            return null;
+        }
+
         $subject = trim((string) ($profile['employee_id'] ?? ''));
         $displayName = trim((string) ($profile['full_name'] ?? ''));
         $positionName = trim((string) ($profile['job_position'] ?? ''));
@@ -35,9 +50,7 @@ class SsoProfileProvisioner
             $subject === ''
             || ! preg_match('/^[A-Za-z0-9._-]{1,80}$/D', $subject)
             || $displayName === ''
-            || $positionName === ''
-            || $unitName === ''
-            || $branchName === ''
+            || (! $hasVerifiedActiveHierarchy && ($positionName === '' || $unitName === '' || $branchName === ''))
         ) {
             return null;
         }
@@ -47,7 +60,9 @@ class SsoProfileProvisioner
             $branchName,
             $displayName,
             $groupName,
+            $hasVerifiedActiveHierarchy,
             $identityHash,
+            $hierarchiesByDate,
             $issuer,
             $level,
             $positionName,
@@ -59,22 +74,18 @@ class SsoProfileProvisioner
                 ->lockForUpdate()
                 ->first();
 
-            if ($existingIdentity) {
-                return $existingIdentity->active ? $existingIdentity : null;
+            if ($existingIdentity && (! $existingIdentity->active || $existingIdentity->employee_id !== $subject)) {
+                return null;
             }
 
             $employee = Employee::query()->whereKey($subject)->lockForUpdate()->first();
-            if ($employee && (! $employee->demo_only || ! $employee->active)) {
+            if ($employee && (! $employee->demo_only || (! $employee->active && ! $hasVerifiedActiveHierarchy))) {
                 return null;
             }
 
-            if (SsoIdentity::query()->where('employee_id', $subject)->where('active', true)->exists()) {
+            if (! $existingIdentity && SsoIdentity::query()->where('employee_id', $subject)->where('active', true)->exists()) {
                 return null;
             }
-
-            $role = $this->accessRole($positionName, $level);
-            $position = $this->position($positionName, $groupName ?: $level ?: 'Pegawai', $role);
-            $orgUnit = $this->orgUnit($branchName, $unitName);
 
             if (! $employee) {
                 $employee = Employee::query()->create([
@@ -85,45 +96,56 @@ class SsoProfileProvisioner
                 ]);
             } else {
                 $employee->display_name = $displayName;
+                if ($hasVerifiedActiveHierarchy) {
+                    $employee->active = true;
+                }
                 $employee->save();
             }
 
-            $today = now()->toDateString();
-            $assignment = $employee->activeAssignment()->demoOnly()->lockForUpdate()->first();
-            if ($assignment && $assignment->position_id === $position->id && $assignment->org_unit_id === $orgUnit->id) {
-                // Keep any supervisor already supplied by an administrator or a later SIMPEG sync.
+            if ($hierarchiesByDate !== []) {
+                $this->assignments->synchronize($employee, $hierarchiesByDate);
             } else {
-                if ($assignment) {
-                    if ($assignment->starts_at?->toDateString() < $today) {
-                        $assignment->ends_at = now()->subDay()->toDateString();
-                        $assignment->save();
-                        $assignment = null;
-                    }
-                }
+                $role = $this->accessRole($positionName, $level);
+                $position = $this->position($positionName, $groupName ?: $level ?: 'Pegawai', $role);
+                $orgUnit = $this->orgUnit($branchName, $unitName);
 
-                if ($assignment) {
-                    $assignment->position_id = $position->id;
-                    $assignment->org_unit_id = $orgUnit->id;
-                    $assignment->supervisor_employee_id = null;
-                    $assignment->korwil_unit_id = null;
-                    $assignment->save();
+                $today = now()->toDateString();
+                $assignment = $employee->activeAssignment()->demoOnly()->lockForUpdate()->first();
+                if ($assignment && $assignment->position_id === $position->id && $assignment->org_unit_id === $orgUnit->id) {
+                    // Keep any supervisor already supplied by an administrator or a later SIMPEG sync.
                 } else {
-                    Assignment::query()->create([
-                        'id' => 'SSO-ASG-'.Str::ulid(),
-                        'employee_id' => $employee->id,
-                        'position_id' => $position->id,
-                        'org_unit_id' => $orgUnit->id,
-                        'supervisor_employee_id' => null,
-                        'korwil_unit_id' => null,
-                        'starts_at' => $today,
-                        'ends_at' => null,
-                        'is_primary' => true,
-                        'demo_only' => true,
-                    ]);
+                    if ($assignment) {
+                        if ($assignment->starts_at?->toDateString() < $today) {
+                            $assignment->ends_at = now()->subDay()->toDateString();
+                            $assignment->save();
+                            $assignment = null;
+                        }
+                    }
+
+                    if ($assignment) {
+                        $assignment->position_id = $position->id;
+                        $assignment->org_unit_id = $orgUnit->id;
+                        $assignment->supervisor_employee_id = null;
+                        $assignment->korwil_unit_id = null;
+                        $assignment->save();
+                    } else {
+                        Assignment::query()->create([
+                            'id' => 'SSO-ASG-'.Str::ulid(),
+                            'employee_id' => $employee->id,
+                            'position_id' => $position->id,
+                            'org_unit_id' => $orgUnit->id,
+                            'supervisor_employee_id' => null,
+                            'korwil_unit_id' => null,
+                            'starts_at' => $today,
+                            'ends_at' => null,
+                            'is_primary' => true,
+                            'demo_only' => true,
+                        ]);
+                    }
                 }
             }
 
-            $identity = SsoIdentity::query()->create([
+            $identity = $existingIdentity ?? SsoIdentity::query()->create([
                 'id' => 'SSO-'.Str::ulid(),
                 'employee_id' => $employee->id,
                 'issuer' => $issuer,
@@ -131,18 +153,21 @@ class SsoProfileProvisioner
                 'active' => true,
             ]);
 
-            AuditEvent::query()->create([
-                'actor_employee_id' => $employee->id,
-                'action' => 'SSO_PROFILE_MAPPED',
-                'subject_type' => 'SSO_IDENTITY',
-                'subject_id' => $subject,
-                'after_state' => [
-                    'identity_id' => $identity->id,
-                    'position_name' => $position->name,
-                    'org_unit_name' => $orgUnit->name,
-                    'source' => 'whoami',
-                ],
-            ]);
+            if (! $existingIdentity) {
+                $assignment = $employee->activeAssignment()->demoOnly()->with('position', 'orgUnit')->first();
+                AuditEvent::query()->create([
+                    'actor_employee_id' => $employee->id,
+                    'action' => 'SSO_PROFILE_MAPPED',
+                    'subject_type' => 'SSO_IDENTITY',
+                    'subject_id' => $subject,
+                    'after_state' => [
+                        'identity_id' => $identity->id,
+                        'position_name' => $assignment?->position?->name,
+                        'org_unit_name' => $assignment?->orgUnit?->name,
+                        'source' => $hierarchiesByDate !== [] ? 'simpeg' : 'whoami',
+                    ],
+                ]);
+            }
 
             return $identity;
         });
@@ -188,6 +213,8 @@ class SsoProfileProvisioner
             ->where('name', $name)
             ->where('access_role', $accessRole)
             ->where('demo_only', true)
+            ->orderByRaw('CASE WHEN simpeg_code IS NULL THEN 1 ELSE 0 END')
+            ->orderBy('id')
             ->first();
 
         if ($position) {

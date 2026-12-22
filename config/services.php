@@ -40,11 +40,15 @@ return [
         'issuer' => env('SSO_ISSUER'),
         'app' => env('APP'),
         'app_token' => env('TOKEN_APP'),
+        'login_type' => env('SSO_LOGIN_TYPE', 'prod'),
         'ca_bundle' => env('SSO_CA_BUNDLE') ?: base_path('certs/sso-ca-bundle.pem'),
     ],
 
     'simpeg' => [
         'base_url' => env('SIMPEG_API_BASE_URL', env('URL_SSO')),
+        'app' => env('SIMPEG_API_APP', env('APP')),
+        'app_token' => env('SIMPEG_API_TOKEN', env('TOKEN_APP')),
+        'ca_bundle' => env('SIMPEG_API_CA_BUNDLE') ?: (env('SSO_CA_BUNDLE') ?: base_path('certs/sso-ca-bundle.pem')),
     ],
 
 ];

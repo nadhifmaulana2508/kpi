@@ -48,7 +48,7 @@ class DemoIdentityController extends Controller
 
                 return [
                     'id' => $employee->id,
-                    'display_name' => $accessRole === 'ADMIN_KPI' ? 'Admin KPI' : $employee->display_name,
+                    'display_name' => $accessRole === 'ADMIN_KPI' ? 'Admin - SDM' : $employee->display_name,
                     'access_role' => $accessRole,
                     'access_roles' => $accessRoles,
                     'org_unit_name' => $assignment->orgUnit->name,
@@ -83,7 +83,7 @@ class DemoIdentityController extends Controller
 
         abort_unless($hasDemoAssignment, 422, 'Identitas tidak memiliki penugasan aktif.');
 
-        $request->session()->forget('sso_identity_id');
+        $request->session()->forget(['sso_identity_id', 'sso_access_token']);
         Auth::guard('web')->login($employee);
         $request->session()->regenerate();
 

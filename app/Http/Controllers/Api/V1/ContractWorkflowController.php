@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\AttitudeCriterion;
 use App\Models\AuditEvent;
 use App\Models\ContractComment;
 use App\Models\ContractItem;
@@ -12,6 +13,10 @@ use App\Models\ReviewEvent;
 use App\Services\AccessRoleResolver;
 use App\Services\DemoScoreCalculator;
 use App\Services\ReviewerChainResolver;
+use App\Services\SimpegApiClient;
+use App\Services\SimpegApiException;
+use App\Services\SimpegAssignmentSynchronizer;
+use App\Services\SimpegPositionCatalogSynchronizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -229,36 +234,65 @@ class ContractWorkflowController extends Controller
 
     public function updateBehavior(Request $request, string $contract, DemoScoreCalculator $scores): JsonResponse
     {
+        $criteria = AttitudeCriterion::query()
+            ->active()
+            ->with('rubrics')
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+        abort_if($criteria->isEmpty(), 422, 'Master sikap belum tersedia.');
+
         $validated = $request->validate([
             'ratings' => ['required', 'array'],
-            'ratings.integrity' => ['required', 'integer', 'between:1,5'],
-            'ratings.service' => ['required', 'integer', 'between:1,5'],
-            'ratings.teamwork' => ['required', 'integer', 'between:1,5'],
-            'ratings.compliance' => ['required', 'integer', 'between:1,5'],
-            'ratings.responsibility' => ['required', 'integer', 'between:1,5'],
+            'ratings.*' => ['required', 'integer'],
+            'examples' => ['sometimes', 'array'],
+            'examples.*' => ['nullable', 'string', 'max:1000'],
             'reviewer_comment' => ['sometimes', 'nullable', 'string', 'max:2000'],
         ]);
-        abort_if(count($validated['ratings']) !== 5, 422, 'Isi tepat lima indikator perilaku.');
+        $expectedCodes = $criteria->pluck('code')->all();
+        abort_unless(
+            count($validated['ratings']) === count($expectedCodes)
+            && collect($expectedCodes)->every(fn (string $code): bool => array_key_exists($code, $validated['ratings'])),
+            422,
+            'Isi nilai untuk setiap indikator sikap yang aktif.',
+        );
+
+        foreach ($criteria as $criterion) {
+            $rating = (int) $validated['ratings'][$criterion->code];
+            abort_unless(
+                $criterion->rubrics->contains(fn ($rubric): bool => (int) $rubric->score === $rating),
+                422,
+                'Nilai sikap '.$criterion->name.' tidak tersedia pada rubrik.',
+            );
+        }
+
+        $ratings = collect($validated['ratings'])
+            ->map(fn ($rating): int => (int) $rating)
+            ->all();
+        $examples = collect($validated['examples'] ?? [])
+            ->only($expectedCodes)
+            ->map(fn ($example): string => filled($example) ? trim($example) : '')
+            ->all();
 
         /** @var Employee $actor */
         $actor = $request->user();
-        $record = DB::transaction(function () use ($actor, $contract, $validated, $scores): PerformanceContract {
+        $record = DB::transaction(function () use ($actor, $contract, $validated, $ratings, $examples, $scores): PerformanceContract {
             $record = $this->findContract($contract, true);
             $isActiveReview = $record->status === 'SUBMITTED' && $record->reviewer_employee_id === $actor->id;
             $canEditDraft = in_array($record->status, ['DRAFT', 'REVISION'], true)
                 && ($record->employee_id === $actor->id || $this->roles->has($actor, 'SDM'));
-            abort_unless($canEditDraft || $isActiveReview, 403, 'Penilaian perilaku hanya dapat diubah pemilik atau penilai aktif.');
+            abort_unless($canEditDraft || $isActiveReview, 403, 'Penilaian sikap hanya dapat diubah pemilik atau penilai aktif.');
 
             $before = $record->behavior_evaluation;
             $beforeRatings = collect(data_get($before, 'ratings', []))->map(fn ($rating) => (int) $rating)->all();
-            $ratings = collect($validated['ratings'])->map(fn ($rating) => (int) $rating)->all();
             ksort($beforeRatings);
-            ksort($ratings);
+            $sortedRatings = $ratings;
+            ksort($sortedRatings);
             if ($isActiveReview) {
-                abort_if($beforeRatings === $ratings, 422, 'Ubah minimal satu nilai perilaku sebelum menyimpan revisi.');
-                abort_if(blank($validated['reviewer_comment'] ?? null), 422, 'Koreksi nilai perilaku wajib disertai catatan alasan.');
+                abort_if($beforeRatings === $sortedRatings, 422, 'Ubah minimal satu nilai sikap sebelum menyimpan revisi.');
+                abort_if(blank($validated['reviewer_comment'] ?? null), 422, 'Koreksi nilai sikap wajib disertai catatan alasan.');
             }
-            $record->behavior_evaluation = ['ratings' => $validated['ratings']];
+            $record->behavior_evaluation = ['ratings' => $ratings, 'examples' => $examples];
             $record->save();
             $scores->recalculate($record);
             $after = $record->behavior_evaluation;
@@ -282,9 +316,43 @@ class ContractWorkflowController extends Controller
         ContractController $presenter,
         DemoScoreCalculator $scores,
         ReviewerChainResolver $reviewers,
+        SimpegApiClient $simpeg,
+        SimpegAssignmentSynchronizer $simpegAssignments,
+        SimpegPositionCatalogSynchronizer $positionCatalog,
     ): JsonResponse {
         /** @var Employee $actor */
         $actor = $request->user();
+
+        $contractForSync = PerformanceContract::query()
+            ->demoOnly()
+            ->with(['cycle', 'employee'])
+            ->findOrFail($contract);
+        abort_unless(
+            $contractForSync->employee_id === $actor->id || $this->roles->has($actor, 'SDM'),
+            403,
+            'Hanya pegawai pemilik atau SDM yang dapat mengajukan kontrak.',
+        );
+
+        if ($request->session()->has('sso_identity_id') && $contractForSync->employee_id) {
+            try {
+                $positionCatalog->synchronize();
+                $assignmentAsOf = $contractForSync->cycle?->starts_at?->toDateString() ?? now()->toDateString();
+                $hierarchy = $simpeg->employeeHierarchy($contractForSync->employee_id, $assignmentAsOf);
+                $subject = $contractForSync->employee;
+
+                if ($subject) {
+                    DB::transaction(function () use ($subject, $assignmentAsOf, $hierarchy, $simpegAssignments): void {
+                        $simpegAssignments->synchronize($subject, [$assignmentAsOf => $hierarchy]);
+                    });
+                }
+            } catch (SimpegApiException $exception) {
+                return response()->json(['error' => [
+                    'code' => $exception->errorCode,
+                    'message' => $exception->getMessage(),
+                ]], $exception->httpStatus);
+            }
+        }
+
         $record = DB::transaction(function () use ($actor, $contract, $scores, $reviewers): PerformanceContract {
             $record = $this->findContract($contract, true);
             abort_unless($record->employee_id === $actor->id || $this->roles->has($actor, 'SDM'), 403, 'Hanya pegawai pemilik atau SDM yang dapat mengajukan kontrak.');
@@ -293,9 +361,8 @@ class ContractWorkflowController extends Controller
             $record->load('items');
             abort_if($record->items->isEmpty(), 422, 'Minimal satu KPI jabatan harus tersedia sebelum diajukan.');
             abort_if($record->items->contains(fn (ContractItem $item) => ! in_array($item->state, ['VALID', 'NOT_APPLICABLE'], true)), 422, 'Semua indikator wajib lengkap sebelum diajukan.');
-            abort_unless(count(data_get($record->behavior_evaluation, 'ratings', [])) === 5, 422, 'Lima indikator perilaku wajib lengkap sebelum diajukan.');
-
             $score = $scores->recalculate($record);
+            abort_if($score['behavior_score'] === null, 422, 'Semua indikator sikap wajib lengkap sebelum diajukan.');
             abort_if($score['final_score'] === null, 422, $score['message'] ?? 'Skor penilaian belum siap dihitung.');
 
             $resolvedSlots = $reviewers->resolve($record);
@@ -304,15 +371,16 @@ class ContractWorkflowController extends Controller
                 ->keys()
                 ->values()
                 ->all();
-            abort_if($activeSlots === [], 422, 'Hirarki jabatan belum memiliki penilai aktif.');
+            abort_if($activeSlots === [], 422, 'Penilai aktif belum ditemukan pada rantai atasan SIMPEG untuk tanggal mulai periode KPI.');
 
+            $assignmentAsOf = $record->cycle?->starts_at?->toDateString() ?? now()->toDateString();
             $slotSnapshot = [];
             foreach (['P1', 'P2'] as $slot) {
                 $reviewer = $resolvedSlots[$slot];
                 $slotSnapshot[$slot] = [
                     'employee_id' => $reviewer?->id,
                     'name' => $reviewer?->display_name,
-                    'position_name' => $reviewer?->activeAssignment()->demoOnly()->with('position')->first()?->position?->name,
+                    'position_name' => $reviewers->positionNameAt($reviewer, $assignmentAsOf),
                     'state' => $reviewer ? 'READY' : 'SKIPPED',
                 ];
             }

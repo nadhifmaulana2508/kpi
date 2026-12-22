@@ -15,7 +15,7 @@ class KpiDefinitionController extends Controller
     {
         $validated = $request->validate([
             'position_id' => ['nullable', 'string', 'exists:positions,id'],
-            'group' => ['nullable', 'in:Bisnis,Operasional,Pendukung dan Kontrol,Kepemimpinan'],
+            'group' => ['nullable', 'in:Bisnis,Non-bisnis,Operasional,Pendukung dan Kontrol,Kepemimpinan'],
             'search' => ['nullable', 'string', 'max:120'],
             'draft' => ['nullable', 'boolean'],
             'page' => ['nullable', 'integer', 'min:1'],
@@ -54,14 +54,21 @@ class KpiDefinitionController extends Controller
                 if ($group === 'Kepemimpinan') {
                     $builder->whereIn('access_role', ['DIREKSI', 'KEPALA_DIVISI', 'KEPALA_BIDANG', 'KEPALA_SUB_BIDANG', 'KORWIL', 'KEPALA_CABANG']);
                 } elseif ($group === 'Bisnis') {
-                    $builder->where('name', 'like', '%Pemasaran%');
+                    $builder->where(function ($position): void {
+                        $position->where('group_name', 'Bisnis')
+                            ->orWhere('name', 'like', '%Pemasaran%');
+                    });
+                } elseif ($group === 'Non-bisnis') {
+                    $builder->where('group_name', 'Non-bisnis');
                 } elseif ($group === 'Operasional') {
                     $builder->where(fn ($position) => $position
                         ->where('name', 'like', '%Operasional%')
+                        ->orWhere('name', 'Staf Sistem dan Jaringan TI')
                         ->orWhereKey('DEMO-POS-STAF-PUSAT-OPS'));
                 } else {
                     $builder->whereIn('access_role', ['SDM', 'PEGAWAI'])
-                        ->whereNotIn('name', ['Staf Pemasaran Demo', 'Staf Operasional Demo']);
+                        ->whereNotIn('name', ['Staf Pemasaran Demo', 'Staf Operasional Demo'])
+                        ->whereNotIn('group_name', ['Bisnis', 'Non-bisnis']);
                 }
             });
         }
@@ -106,9 +113,11 @@ class KpiDefinitionController extends Controller
         $role = $definition->position->access_role;
         $name = $definition->position->name;
         $group = match (true) {
+            $definition->position->group_name === 'Bisnis' => 'Bisnis',
+            $definition->position->group_name === 'Non-bisnis' => 'Non-bisnis',
             in_array($role, ['DIREKSI', 'KEPALA_DIVISI', 'KEPALA_BIDANG', 'KEPALA_SUB_BIDANG', 'KORWIL', 'KEPALA_CABANG'], true) => 'Kepemimpinan',
             str_contains($name, 'Pemasaran') => 'Bisnis',
-            str_contains($name, 'Operasional') || $definition->position_id === 'DEMO-POS-STAF-PUSAT-OPS' => 'Operasional',
+            str_contains($name, 'Operasional') || str_contains($name, 'Sistem dan Jaringan TI') || $definition->position_id === 'DEMO-POS-STAF-PUSAT-OPS' => 'Operasional',
             default => 'Pendukung dan Kontrol',
         };
 
