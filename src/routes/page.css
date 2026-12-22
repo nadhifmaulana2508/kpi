@@ -2028,6 +2028,25 @@ p {
 	flex-wrap: wrap;
 }
 
+.position-version-file-input {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+.position-version-import-status {
+	margin: -6px 0 12px;
+	color: var(--muted-foreground);
+	font-size: 12px;
+	line-height: 1.5;
+}
+
 .position-version-detail-heading {
 	align-items: flex-start;
 	margin-bottom: 16px;

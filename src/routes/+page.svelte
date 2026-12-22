@@ -12,6 +12,7 @@
 		ClipboardCheck,
 		FileClock,
 		FileDown,
+		FileUp,
 		Filter,
 		GitBranch,
 		History,
@@ -398,6 +399,12 @@
 		versions: PositionKpiVersion[];
 	};
 	type PositionKpiDraftItem = PositionKpiVersionItem & { client_id: string };
+	type PositionKpiWorkbookImportItem = Omit<PositionKpiVersionItem, 'definition_id'> & { definition_id: string | null };
+	type PositionKpiWorkbookImportResult = {
+		position_id: string;
+		position_name: string;
+		items: PositionKpiWorkbookImportItem[];
+	};
 	type PositionKpiPackageFilter = 'ALL' | 'CONFIGURED' | 'UNCONFIGURED';
 	type Dashboard = {
 		cycle: Cycle;
@@ -757,6 +764,8 @@
 	let positionKpiSettings = $state<PositionKpiSetting[]>([]);
 	let positionKpiSettingsLoading = $state(false);
 	let positionKpiSettingsBusy = $state(false);
+	let positionKpiWorkbookImportBusy = $state(false);
+	let positionKpiWorkbookImportMessage = $state('');
 	let selectedPositionKpiId = $state('');
 	let positionKpiDraftItems = $state<PositionKpiDraftItem[]>([]);
 	let positionKpiSearch = $state('');
@@ -2562,6 +2571,7 @@
 
 	function selectPositionKpiSetting(positionId: string): void {
 		selectedPositionKpiId = positionId;
+		positionKpiWorkbookImportMessage = '';
 		seedPositionKpiDraft(selectedPositionKpiSetting());
 		positionKpiDraftItems = [...positionKpiDraftItems];
 	}
@@ -2651,6 +2661,14 @@
 	}
 
 	function downloadPositionKpiTemplate(): void {
+		const position = selectedPositionKpiSetting();
+		if (!position) {
+			errorMessage = 'Pilih jabatan sebelum mengunduh template Excel.';
+			return;
+		}
+
+		const existingVersion = positionKpiExportVersion(position);
+		const existingItems = existingVersion?.items ?? [];
 		const headers = [
 			'Kode SIMPEG Jabatan',
 			'Nama Jabatan',
@@ -2664,23 +2682,31 @@
 			'Sumber Data',
 			'Catatan Penerapan'
 		];
-		const positionsWithoutIndicators = positionKpiSettings
-			.filter((position) => (positionKpiExportVersion(position)?.items.length ?? 0) === 0)
-			.sort((first, second) => first.name.localeCompare(second.name, 'id'));
-		const templateRows: Array<Array<string | number | null>> = positionsWithoutIndicators.map((position) => [
-			position.simpeg_code ?? '', position.name, '', '', '', null, '', null, '', '', ''
-		]);
-		while (templateRows.length < positionsWithoutIndicators.length + 20) {
-			templateRows.push(Array.from({ length: headers.length }, () => null));
-		}
+		const templateRowCount = Math.max(20, existingItems.length + 5);
+		const templateRows: Array<Array<string | number | null>> = Array.from({ length: templateRowCount }, (_, index) => {
+			const item = existingItems[index];
+			return [
+				position.simpeg_code ?? '',
+				position.name,
+				item?.code ?? '',
+				item?.name ?? '',
+				item?.score_type ?? '',
+				item?.target ?? null,
+				item?.unit ?? '',
+				item?.weight_percent ?? null,
+				item?.definition ?? '',
+				item?.source_note ?? '',
+				item?.application_note ?? ''
+			];
+		});
 
 		const inputStartRow = 5;
 		const inputEndRow = inputStartRow + templateRows.length - 1;
 		const templateSheet: PositionKpiWorkbookSheet = {
 			name: 'Template KPI',
 			rows: [
-				['TEMPLATE INDIKATOR KPI JABATAN'],
-				['Isi satu baris untuk setiap indikator. Baris awal menampilkan jabatan yang belum memiliki indikator saat file ini diunduh.'],
+				[`TEMPLATE KPI JABATAN: ${position.name}`],
+				[`Kode SIMPEG ${position.simpeg_code ?? 'tidak tersedia'}. Satu baris untuk satu indikator. Paket saat ini dimuat jika sudah diatur.`],
 				[],
 				headers,
 				...templateRows
@@ -2727,53 +2753,53 @@
 				...Object.fromEntries(headers.map((_, index) => [`${String.fromCharCode(65 + index)}4`, 3])),
 				...Object.fromEntries(templateRows.flatMap((_, rowIndex) => headers.map((__, columnIndex) => [
 					`${String.fromCharCode(65 + columnIndex)}${inputStartRow + rowIndex}`,
-					columnIndex < 2 && positionsWithoutIndicators[rowIndex] ? 6 : 4
+					columnIndex < 2 ? 6 : 4
 				])))
 			},
 			rowHeights: {
 				1: 32,
 				2: 40,
-				...Object.fromEntries(templateRows.map((_, rowIndex) => [inputStartRow + rowIndex, 38]))
+				...Object.fromEntries(templateRows.map((_, rowIndex) => [inputStartRow + rowIndex, rowIndex < existingItems.length ? 64 : 30]))
 			}
 		};
 
 		const tutorialSteps = [
-			['1', 'Buka tab “Ref jabatan”.', 'Daftar ini memuat jabatan dari master SIMPEG yang belum mempunyai indikator pada saat file diunduh. Gunakan kode dan nama persis seperti yang tercantum.'],
-			['2', 'Mulai di tab “Template KPI”.', 'Satu baris mewakili satu indikator. Baris awal yang kolom kode SIMPEG dan nama jabatannya sudah terisi disiapkan untuk jabatan tanpa indikator.'],
-			['3', 'Isi identitas jabatan.', 'Untuk indikator kedua dan seterusnya, salin kode SIMPEG dan nama jabatan ke baris baru. Jangan menggabungkan beberapa indikator dalam satu baris.'],
-			['4', 'Tulis kode indikator yang unik.', 'Kode harus unik dalam satu jabatan, misalnya TI-OPS-01, TI-OPS-02. Gunakan kode yang sama ketika mengoreksi atau membahas indikator tersebut.'],
-			['5', 'Isi nama dan keterangan indikator.', 'Nama menjelaskan hal yang diukur. Keterangan menyebut definisi atau cara menghitungnya dengan jelas dan bisa dinilai. Keduanya wajib diisi di aplikasi.'],
-			['6', 'Pilih jenis pengukuran.', 'A = makin tinggi makin baik; target harus lebih dari 0. Q = kualitas; target lebih dari 0 dan paling tinggi 100. L = makin rendah makin baik; target lebih dari 0 dan paling tinggi 100. Z = indikator penalti tanpa target; isi target 0.'],
-			['7', 'Tetapkan target dan satuan.', 'Pastikan satuan target sama dengan satuan realisasi. Contoh: target 99,5 dengan satuan %, target 5 dengan satuan menit, atau target 10 dengan satuan dokumen.'],
-			['8', 'Tentukan bobot tiap indikator.', 'Bobot setiap indikator harus lebih dari 0. Jumlah bobot semua indikator untuk satu jabatan harus tepat 100%. Jangan menghitung jabatan lain dalam jumlah ini.'],
-			['9', 'Jelaskan sumber data.', 'Isi tempat atau dokumen untuk mengambil realisasi, misalnya laporan bulanan, sistem transaksi, rekap layanan, atau berita acara.'],
-			['10', 'Isi catatan penerapan bila diperlukan.', 'Jelaskan periode pengukuran, pengecualian, batas nilai, atau aturan lain yang dibutuhkan agar indikator diterapkan dengan cara yang sama.'],
-			['11', 'Periksa ulang sebelum diserahkan.', 'Pastikan kode dan nama jabatan benar, seluruh kolom wajib tidak kosong, target sesuai jenis, kode tidak berulang, dan total bobot per jabatan 100%.'],
-			['12', 'Masukkan data ke aplikasi Tera.', 'Template ini belum diimpor melalui unggah file. Buka menu Indikator KPI Jabatan, pilih jabatan, lalu isi indikator pada formulir. Simpan paket V1 untuk jabatan yang belum punya paket, atau simpan versi baru bila melakukan perubahan.'],
-			['13', 'Gunakan referensi sebagai daftar kerja.', 'Setelah paket indikator berhasil disimpan di Tera, unduh ulang template. Jabatan tersebut tidak lagi tampil pada daftar “Ref jabatan” bila sudah memiliki indikator.']
+			['1', 'Pilih jabatan di Tera.', `Pilih ${position.name} dengan kode SIMPEG ${position.simpeg_code ?? 'yang tercantum pada daftar'} sebelum mengunduh atau mengunggah file.`],
+			['2', 'Isi tab Template KPI.', 'Setiap baris adalah satu indikator. Kode SIMPEG dan nama jabatan sudah diisi untuk jabatan terpilih. Salin kedua nilai tersebut jika menambah baris.'],
+			['3', 'Isi kode dan nama indikator.', 'Kode harus unik dalam satu paket, misalnya AO-KRD-01. Nama indikator menjelaskan hasil kerja yang dinilai.'],
+			['4', 'Pilih jenis pengukuran.', 'A berarti makin tinggi makin baik. Q berarti kualitas. L berarti makin rendah makin baik. Z berarti tanpa target dan targetnya harus 0.'],
+			['5', 'Isi target dan satuan.', 'Masukkan target sebagai angka. Untuk satuan %, isi 80 untuk 80% dan tulis % pada kolom Satuan. Target A harus lebih dari 0. Target Q dan L harus lebih dari 0 sampai 100.'],
+			['6', 'Isi bobot indikator.', 'Bobot tiap indikator harus lebih dari 0. Jumlah bobot semua indikator untuk jabatan ini harus tepat 100%. Maksimal 30 indikator per paket.'],
+			['7', 'Lengkapi keterangan indikator.', 'Isi definisi target dan cara mengukur pada kolom Keterangan Indikator. Masukkan sumber data serta catatan atau penalti pada kolom masing-masing.'],
+			['8', 'Simpan sebagai file Excel.', 'Pertahankan nama tab dan judul kolom. Pastikan isi file hanya memuat satu jabatan. Jangan mengubah kode SIMPEG atau nama jabatan.'],
+			['9', 'Unggah ke Tera.', 'Pilih jabatan yang sama, tekan Impor Excel, lalu pilih file ini. Aplikasi memeriksa jabatan, kode indikator, target, bobot, dan total bobot.'],
+			['10', 'Tinjau dan simpan paket.', 'Indikator hasil impor muncul pada editor. Periksa kembali lalu tekan Simpan paket. Paket baru menjadi V1, sedangkan perubahan paket aktif membuat versi baru.'],
+			['11', 'Gunakan ekspor untuk mengubah paket.', 'File dari tombol Ekspor indikator juga bisa diunggah kembali. Tab Indikator harus tetap memiliki kode SIMPEG dan judul kolomnya.']
 		];
 		const tutorialRows: Array<Array<string | number | null>> = [
 			['PANDUAN LENGKAP PENGISIAN INDIKATOR KPI'],
-			['Ikuti langkah berikut untuk menyiapkan indikator setiap jabatan dan memasukkannya ke aplikasi Tera.'],
+			[`Panduan untuk jabatan ${position.name}, kode SIMPEG ${position.simpeg_code ?? 'tidak tersedia'}.`],
 			[],
 			['No.', 'Langkah', 'Petunjuk lengkap']
 		];
 		tutorialSteps.forEach((step) => tutorialRows.push(step));
-		tutorialRows.push(['CONTOH PENGISIAN'], ['Kode SIMPEG dan nama jabatan diulang untuk setiap indikator. Contoh indikator Q: target 99,5 dengan satuan %. Sesuaikan contoh dengan tugas dan data resmi jabatan terkait.']);
+		const exampleHeadingRow = tutorialRows.length + 1;
+		const exampleDetailRow = exampleHeadingRow + 1;
+		tutorialRows.push(['CONTOH PENGISIAN'], ['Kode AO-KRD-03. Jenis Q. Target 80. Satuan %. Bobot 20. Nilai target 80 berarti 80%, bukan 0,8.']);
 		const tutorialSheet: PositionKpiWorkbookSheet = {
 			name: 'Panduan',
 			rows: tutorialRows,
 			freezeRows: 4,
 			columnWidths: [10, 34, 118],
-			merges: ['A1:C1', 'A2:C2', 'A18:C18', 'A19:C19'],
+			merges: ['A1:C1', 'A2:C2', `A${exampleHeadingRow}:C${exampleHeadingRow}`, `A${exampleDetailRow}:C${exampleDetailRow}`],
 			styledCells: {
 				A1: 1,
 				A2: 2,
 				A4: 3,
 				B4: 3,
 				C4: 3,
-				A18: 1,
-				A19: 2,
+				[`A${exampleHeadingRow}`]: 1,
+				[`A${exampleDetailRow}`]: 2,
 				...Object.fromEntries(tutorialSteps.flatMap((_, rowIndex) => ['A', 'B', 'C'].map((column) => [
 					`${column}${rowIndex + 5}`,
 					5
@@ -2783,32 +2809,42 @@
 				1: 32,
 				2: 36,
 				...Object.fromEntries(tutorialSteps.map((_, index) => [index + 5, 62])),
-				18: 28,
-				19: 42
+				[exampleHeadingRow]: 28,
+				[exampleDetailRow]: 42
 			}
 		};
 
+		const referencePositions = [...positionKpiSettings].sort((first, second) => first.name.localeCompare(second.name, 'id'));
 		const referenceRows: Array<Array<string | number | null>> = [
-			['DAFTAR JABATAN YANG BELUM MEMILIKI INDIKATOR'],
-			[`Referensi diambil dari daftar jabatan yang termuat di Tera saat file diunduh (${positionsWithoutIndicators.length} jabatan).`],
+			['REFERENSI MASTER JABATAN SIMPEG'],
+			[`Daftar ${referencePositions.length} jabatan yang termuat pada menu Indikator KPI Jabatan saat file diunduh.`],
 			[],
-			['Kode SIMPEG Jabatan', 'Nama Jabatan', 'Kelompok Jabatan', 'Peran Akses', 'Status saat diunduh'],
-			...(positionsWithoutIndicators.length > 0
-				? positionsWithoutIndicators.map((position) => [position.simpeg_code ?? '', position.name, position.group_name, position.access_role, 'Belum ada indikator'])
-				: [['', 'Semua jabatan yang termuat sudah memiliki indikator.', '', '', '']])
+			['Kode SIMPEG Jabatan', 'Nama Jabatan', 'Kelompok Jabatan', 'Peran Akses', 'Status Paket', 'Jabatan Terpilih'],
+			...referencePositions.map((referencePosition) => {
+				const version = positionKpiExportVersion(referencePosition);
+				const status = version ? `V${version.version} ${version.status === 'ACTIVE' ? 'Aktif' : version.status === 'DRAFT' ? 'Draf' : 'Arsip'}, ${version.items.length} indikator` : 'Belum diatur';
+				return [
+					referencePosition.simpeg_code ?? '',
+					referencePosition.name,
+					referencePosition.group_name,
+					referencePosition.access_role,
+					status,
+					referencePosition.id === position.id ? 'Ya' : ''
+				];
+			})
 		];
 		const referenceSheet: PositionKpiWorkbookSheet = {
 			name: 'Ref jabatan',
 			rows: referenceRows,
 			freezeRows: 4,
-			filterRange: `A4:E${referenceRows.length}`,
-			columnWidths: [24, 52, 34, 24, 26],
-			merges: ['A1:E1', 'A2:E2'],
+			filterRange: `A4:F${referenceRows.length}`,
+			columnWidths: [24, 52, 34, 24, 30, 20],
+			merges: ['A1:F1', 'A2:F2'],
 			styledCells: {
 				A1: 1,
 				A2: 2,
-				...Object.fromEntries(['A4', 'B4', 'C4', 'D4', 'E4'].map((cell) => [cell, 3])),
-				...Object.fromEntries(positionsWithoutIndicators.flatMap((_, rowIndex) => ['A', 'B', 'C', 'D', 'E'].map((column) => [
+				...Object.fromEntries(['A4', 'B4', 'C4', 'D4', 'E4', 'F4'].map((cell) => [cell, 3])),
+				...Object.fromEntries(referencePositions.flatMap((_, rowIndex) => ['A', 'B', 'C', 'D', 'E', 'F'].map((column) => [
 					`${column}${rowIndex + 5}`,
 					5
 				])))
@@ -2816,7 +2852,7 @@
 			rowHeights: { 1: 32, 2: 38 }
 		};
 
-		downloadWorkbook('panduan-template-indikator-kpi-jabatan.xlsx', buildPositionKpiWorkbook([
+		downloadWorkbook(`template-kpi-${positionKpiFilenamePart(position.name)}.xlsx`, buildPositionKpiWorkbook([
 			tutorialSheet,
 			templateSheet,
 			referenceSheet
@@ -2862,6 +2898,51 @@
 		};
 		const filename = `indikator-kpi-${positionKpiFilenamePart(position.name)}-v${version.version}.xlsx`;
 		downloadWorkbook(filename, buildPositionKpiWorkbook([sheet]));
+	}
+
+	function openPositionKpiWorkbookImport(): void {
+		document.getElementById('position-kpi-workbook-file')?.click();
+	}
+
+	async function importPositionKpiWorkbook(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+
+		const position = selectedPositionKpiSetting();
+		if (!position) {
+			errorMessage = 'Pilih jabatan sebelum mengimpor indikator Excel.';
+			return;
+		}
+
+		positionKpiWorkbookImportBusy = true;
+		positionKpiWorkbookImportMessage = '';
+		errorMessage = '';
+		successMessage = '';
+		const formData = new FormData();
+		formData.append('file', file, file.name);
+
+		try {
+			const response = await api<Envelope<PositionKpiWorkbookImportResult>>(
+				`/api/v1/position-kpi-settings/${encodeURIComponent(position.id)}/import`,
+				{ method: 'POST', body: formData }
+			);
+			if (response.data.position_id !== selectedPositionKpiId) {
+				throw new Error('Jabatan terpilih berubah. Pilih jabatan yang sesuai lalu ulangi impor.');
+			}
+
+			positionKpiDraftItems = response.data.items.map((item, index) => ({
+				...item,
+				definition_id: item.definition_id ?? '',
+				client_id: `import-${Date.now()}-${index}`
+			}));
+			positionKpiWorkbookImportMessage = `${response.data.items.length} indikator dimuat untuk ${response.data.position_name}. Periksa data lalu simpan paket.`;
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'File Excel belum dapat diimpor.';
+		} finally {
+			positionKpiWorkbookImportBusy = false;
+		}
 	}
 
 	function addPositionKpiDraftItem(): void {
@@ -5553,8 +5634,14 @@
 									<article class="position-version-detail">
 										<header class="position-version-detail-heading">
 											<div><p class="eyebrow">{selectedPositionKpi.group_name} · {selectedPositionKpi.access_role}</p><h3>{selectedPositionKpi.name}</h3><p class="muted-copy">Self-assignment pada periode yang dibuka memakai versi yang sudah dikunci untuk periode tersebut.</p></div>
-										<div class="position-version-detail-tools"><Badge variant={activeVersion ? 'secondary' : 'outline'}>{activeVersion ? `V${activeVersion.version} · Aktif` : latestVersion ? `V${latestVersion.version} · ${latestVersion.status === 'DRAFT' ? 'Draf' : 'Arsip'}` : 'Belum diatur'}</Badge><Button variant="outline" size="sm" disabled={!exportVersion || exportVersion.items.length === 0} onclick={exportPositionKpiIndicators}><FileDown size={15} aria-hidden="true" />Ekspor indikator</Button></div>
+										<div class="position-version-detail-tools">
+											<Badge variant={activeVersion ? 'secondary' : 'outline'}>{activeVersion ? `V${activeVersion.version} · Aktif` : latestVersion ? `V${latestVersion.version} · ${latestVersion.status === 'DRAFT' ? 'Draf' : 'Arsip'}` : 'Belum diatur'}</Badge>
+											<input id="position-kpi-workbook-file" class="position-version-file-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Pilih file Excel indikator KPI" onchange={(event) => void importPositionKpiWorkbook(event)} />
+											<Button variant="outline" size="sm" disabled={positionKpiWorkbookImportBusy || positionKpiSettingsBusy} onclick={openPositionKpiWorkbookImport}><FileUp size={15} aria-hidden="true" />{positionKpiWorkbookImportBusy ? 'Membaca Excel…' : 'Impor Excel'}</Button>
+											<Button variant="outline" size="sm" disabled={!exportVersion || exportVersion.items.length === 0} onclick={exportPositionKpiIndicators}><FileDown size={15} aria-hidden="true" />Ekspor indikator</Button>
+										</div>
 										</header>
+										{#if positionKpiWorkbookImportMessage}<p class="position-version-import-status" role="status">{positionKpiWorkbookImportMessage}</p>{/if}
 
 										<section class="position-version-editor" aria-label="Edit indikator paket aktif">
 											<div class="position-version-editor-heading"><div><p class="eyebrow">PAKET KPI</p><h4>{activeVersion ? `Versi V${activeVersion.version}` : latestVersion ? `${latestVersion.status === 'DRAFT' ? 'Draf' : 'Arsip'} V${latestVersion.version}` : 'Paket pertama'}</h4></div><span>{positionKpiDraftItems.length} indikator</span></div>
@@ -5579,7 +5666,7 @@
 											</div>
 											<div class="position-version-add"><Button type="button" variant="outline" size="sm" disabled={positionKpiSettingsBusy} onclick={addPositionKpiDraftItem}>Tambah indikator</Button><span>Total bobot <strong class:assignment-total-valid={Math.abs(positionKpiWeightTotal() - 100) < 0.011}>{formatNumber(positionKpiWeightTotal(), 2)}%</strong> dari 100%</span></div>
 											{#if positionKpiSaveBlockedReason()}<p class="position-version-validation" role="status">{positionKpiSaveBlockedReason()}</p>{/if}
-							<div class="position-version-save"><p>{activeVersion ? `Simpan perubahan akan membuat V${activeVersion.version + 1}. Periode yang sudah dibuka tetap memakai versi terkunci; versi lama tetap tersimpan.` : latestVersion?.status === 'DRAFT' ? `Simpan dan aktifkan draf ini sebagai V${latestVersion.version}.` : latestVersion ? `Simpan paket baru sebagai V${latestVersion.version + 1}.` : 'Simpan paket pertama sebagai V1.'}</p><Button disabled={positionKpiSettingsBusy || Boolean(positionKpiSaveBlockedReason())} onclick={() => void savePositionKpiSettings()}>{positionKpiSettingsBusy ? 'Menyimpan…' : activeVersion ? `Simpan sebagai V${activeVersion.version + 1}` : latestVersion?.status === 'DRAFT' ? `Aktifkan sebagai V${latestVersion.version}` : latestVersion ? `Simpan sebagai V${latestVersion.version + 1}` : 'Simpan paket V1'}</Button></div>
+							<div class="position-version-save"><p>{activeVersion ? `Simpan perubahan akan membuat V${activeVersion.version + 1}. Periode yang sudah dibuka tetap memakai versi terkunci; versi lama tetap tersimpan.` : latestVersion?.status === 'DRAFT' ? `Simpan dan aktifkan draf ini sebagai V${latestVersion.version}.` : latestVersion ? `Simpan paket baru sebagai V${latestVersion.version + 1}.` : 'Simpan paket pertama sebagai V1.'}</p><Button disabled={positionKpiSettingsBusy || positionKpiWorkbookImportBusy || Boolean(positionKpiSaveBlockedReason())} onclick={() => void savePositionKpiSettings()}>{positionKpiSettingsBusy ? 'Menyimpan…' : activeVersion ? `Simpan sebagai V${activeVersion.version + 1}` : latestVersion?.status === 'DRAFT' ? `Aktifkan sebagai V${latestVersion.version}` : latestVersion ? `Simpan sebagai V${latestVersion.version + 1}` : 'Simpan paket V1'}</Button></div>
 										</section>
 
 										<details class="position-version-history">

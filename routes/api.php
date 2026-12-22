@@ -41,6 +41,7 @@ Route::prefix('v1')->middleware(EnsureDemoEnvironment::class)->group(function ()
         Route::get('/kpi-definitions', [KpiDefinitionController::class, 'index']);
         Route::get('/kpi-definitions/{definition}', [KpiDefinitionController::class, 'show']);
         Route::get('/position-kpi-settings', [PositionKpiVersionController::class, 'index']);
+        Route::post('/position-kpi-settings/{positionId}/import', [PositionKpiVersionController::class, 'import']);
         Route::put('/position-kpi-settings/{positionId}', [PositionKpiVersionController::class, 'update']);
         Route::post('/audit-events/menu-access', [AuditEventController::class, 'recordMenuAccess']);
         Route::get('/admin/audit-log', [AuditEventController::class, 'adminLog']);

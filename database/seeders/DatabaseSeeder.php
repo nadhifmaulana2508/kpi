@@ -9,6 +9,7 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $this->call(FocusedDemoSeeder::class);
+        $this->call(AOKreditKpiSeeder::class);
         $this->call(KepalaSubBidangKreditKpiSeeder::class);
         $this->call(KpiCatalogProposalSeeder::class);
         $this->call(StafSistemJaringanKpiSeeder::class);

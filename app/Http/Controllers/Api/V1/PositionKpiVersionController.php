@@ -9,6 +9,7 @@ use App\Models\Position;
 use App\Models\PositionKpiVersion;
 use App\Services\AccessRoleResolver;
 use App\Services\PositionKpiVersionService;
+use App\Services\PositionKpiWorkbookImporter;
 use App\Services\SimpegApiException;
 use App\Services\SimpegPositionCatalogSynchronizer;
 use Illuminate\Database\Eloquent\Builder;
@@ -84,6 +85,31 @@ class PositionKpiVersionController extends Controller
             ->values();
 
         return response()->json(['data' => $positions]);
+    }
+
+    public function import(
+        Request $request,
+        string $positionId,
+        AccessRoleResolver $roles,
+        PositionKpiWorkbookImporter $workbooks,
+    ): JsonResponse {
+        /** @var Employee $employee */
+        $employee = $request->user();
+        abort_unless($roles->canManageKpi($employee), 403, 'Hanya Admin KPI yang dapat mengatur indikator jabatan.');
+
+        $position = Position::query()
+            ->where('demo_only', true)
+            ->findOrFail($positionId);
+
+        $validated = $request->validate([
+            'file' => ['required', 'file', 'mimes:xlsx', 'extensions:xlsx', 'max:5120'],
+        ]);
+
+        return response()->json(['data' => [
+            'position_id' => $position->id,
+            'position_name' => $position->name,
+            'items' => $workbooks->import($validated['file'], $position),
+        ]]);
     }
 
     public function update(
