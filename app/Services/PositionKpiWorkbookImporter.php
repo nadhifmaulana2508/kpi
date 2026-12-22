@@ -198,8 +198,12 @@ class PositionKpiWorkbookImporter
             $positionCode = trim($row[$columns['position_code']] ?? '');
             $positionName = trim($row[$columns['position_name']] ?? '');
 
+            if ($positionCode === '' && (string) $position->simpeg_code !== '') {
+                $this->fail("Kode SIMPEG jabatan pada baris {$rowNumber} wajib diisi.");
+            }
+
             if ($positionCode !== (string) $position->simpeg_code) {
-                $this->fail("Baris {$rowNumber} berisi kode SIMPEG jabatan lain. Impor satu jabatan per file sesuai jabatan yang sedang dipilih.");
+                continue;
             }
 
             if (mb_strtolower($positionName) !== mb_strtolower($position->name)) {

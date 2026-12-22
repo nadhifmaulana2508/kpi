@@ -2661,14 +2661,18 @@
 	}
 
 	function downloadPositionKpiTemplate(): void {
-		const position = selectedPositionKpiSetting();
-		if (!position) {
-			errorMessage = 'Pilih jabatan sebelum mengunduh template Excel.';
+		if (positionKpiSettings.length === 0) {
+			errorMessage = 'Data master jabatan belum tersedia untuk template Excel.';
 			return;
 		}
 
-		const existingVersion = positionKpiExportVersion(position);
-		const existingItems = existingVersion?.items ?? [];
+		const templatePositions = [...positionKpiSettings]
+			.sort((first, second) => first.name.localeCompare(second.name, 'id'))
+			.map((position) => ({
+				position,
+				items: positionKpiExportVersion(position)?.items ?? []
+			}))
+			.filter(({ items }) => items.length === 0);
 		const headers = [
 			'Kode SIMPEG Jabatan',
 			'Nama Jabatan',
@@ -2682,31 +2686,27 @@
 			'Sumber Data',
 			'Catatan Penerapan'
 		];
-		const templateRowCount = Math.max(20, existingItems.length + 5);
-		const templateRows: Array<Array<string | number | null>> = Array.from({ length: templateRowCount }, (_, index) => {
-			const item = existingItems[index];
-			return [
-				position.simpeg_code ?? '',
-				position.name,
-				item?.code ?? '',
-				item?.name ?? '',
-				item?.score_type ?? '',
-				item?.target ?? null,
-				item?.unit ?? '',
-				item?.weight_percent ?? null,
-				item?.definition ?? '',
-				item?.source_note ?? '',
-				item?.application_note ?? ''
-			];
-		});
+		const templateRowEntries = templatePositions.flatMap(({ position }) =>
+			Array.from({ length: 10 }, () => position)
+		);
+		const templateRows: Array<Array<string | number | null>> = templateRowEntries.length > 0
+			? templateRowEntries.map((position) => [position.simpeg_code ?? '', position.name, '', '', '', null, '', null, '', '', ''])
+			: [['Tidak ada jabatan tanpa KPI saat ini. Gunakan Ekspor indikator untuk mengubah paket yang sudah ada.', '', '', '', '', null, '', null, '', '', '']];
 
 		const inputStartRow = 5;
 		const inputEndRow = inputStartRow + templateRows.length - 1;
+		const templateRowHeights: Record<number, number> = { 1: 32, 2: 40 };
+		templateRowEntries.forEach((_, rowIndex) => {
+			templateRowHeights[inputStartRow + rowIndex] = 30;
+		});
+		if (templateRowEntries.length === 0) {
+			templateRowHeights[inputStartRow] = 42;
+		}
 		const templateSheet: PositionKpiWorkbookSheet = {
 			name: 'Template KPI',
 			rows: [
-				[`TEMPLATE KPI JABATAN: ${position.name}`],
-				[`Kode SIMPEG ${position.simpeg_code ?? 'tidak tersedia'}. Satu baris untuk satu indikator. Paket saat ini dimuat jika sudah diatur.`],
+				['TEMPLATE KPI JABATAN TANPA KPI'],
+				[`Memuat ${templatePositions.length} jabatan yang belum memiliki paket KPI. Kode dan nama jabatan sudah diisi pada setiap baris.`],
 				[],
 				headers,
 				...templateRows
@@ -2715,7 +2715,7 @@
 			freezeRows: 4,
 			filterRange: `A4:K${inputEndRow}`,
 			columnWidths: [22, 34, 20, 38, 27, 14, 16, 14, 54, 40, 44],
-			merges: ['A1:K1', 'A2:K2'],
+			merges: ['A1:K1', 'A2:K2', ...(templateRowEntries.length === 0 ? ['A5:K5'] : [])],
 			validations: [
 				{
 					sqref: `E${inputStartRow}:E${inputEndRow}`,
@@ -2756,29 +2756,25 @@
 					columnIndex < 2 ? 6 : 4
 				])))
 			},
-			rowHeights: {
-				1: 32,
-				2: 40,
-				...Object.fromEntries(templateRows.map((_, rowIndex) => [inputStartRow + rowIndex, rowIndex < existingItems.length ? 64 : 30]))
-			}
+			rowHeights: templateRowHeights
 		};
 
 		const tutorialSteps = [
-			['1', 'Pilih jabatan di Tera.', `Pilih ${position.name} dengan kode SIMPEG ${position.simpeg_code ?? 'yang tercantum pada daftar'} sebelum mengunduh atau mengunggah file.`],
-			['2', 'Isi tab Template KPI.', 'Setiap baris adalah satu indikator. Kode SIMPEG dan nama jabatan sudah diisi untuk jabatan terpilih. Salin kedua nilai tersebut jika menambah baris.'],
+			['1', 'Pilih jabatan di daftar referensi.', 'Tab Ref jabatan hanya memuat jabatan yang belum mempunyai paket KPI. Catat kode SIMPEG dan nama jabatan yang akan diatur.'],
+			['2', 'Isi tab Template KPI.', 'Cari kode SIMPEG atau nama jabatan yang sama. Sepuluh baris kosong sudah disediakan untuk setiap jabatan yang belum memiliki KPI.'],
 			['3', 'Isi kode dan nama indikator.', 'Kode harus unik dalam satu paket, misalnya AO-KRD-01. Nama indikator menjelaskan hasil kerja yang dinilai.'],
 			['4', 'Pilih jenis pengukuran.', 'A berarti makin tinggi makin baik. Q berarti kualitas. L berarti makin rendah makin baik. Z berarti tanpa target dan targetnya harus 0.'],
 			['5', 'Isi target dan satuan.', 'Masukkan target sebagai angka. Untuk satuan %, isi 80 untuk 80% dan tulis % pada kolom Satuan. Target A harus lebih dari 0. Target Q dan L harus lebih dari 0 sampai 100.'],
 			['6', 'Isi bobot indikator.', 'Bobot tiap indikator harus lebih dari 0. Jumlah bobot semua indikator untuk jabatan ini harus tepat 100%. Maksimal 30 indikator per paket.'],
 			['7', 'Lengkapi keterangan indikator.', 'Isi definisi target dan cara mengukur pada kolom Keterangan Indikator. Masukkan sumber data serta catatan atau penalti pada kolom masing-masing.'],
-			['8', 'Simpan sebagai file Excel.', 'Pertahankan nama tab dan judul kolom. Pastikan isi file hanya memuat satu jabatan. Jangan mengubah kode SIMPEG atau nama jabatan.'],
-			['9', 'Unggah ke Tera.', 'Pilih jabatan yang sama, tekan Impor Excel, lalu pilih file ini. Aplikasi memeriksa jabatan, kode indikator, target, bobot, dan total bobot.'],
+			['8', 'Pertahankan identitas jabatan.', 'Jangan ubah kode SIMPEG dan nama jabatan. Jika menambah baris, salin identitas jabatan yang sama ke kolom A dan B.'],
+			['9', 'Unggah ke Tera.', 'Buka menu Indikator KPI Jabatan, pilih jabatan yang sama, tekan Impor Excel, lalu pilih file ini. Aplikasi mengambil baris untuk jabatan terpilih dan memeriksa kode, target, bobot, serta total bobot.'],
 			['10', 'Tinjau dan simpan paket.', 'Indikator hasil impor muncul pada editor. Periksa kembali lalu tekan Simpan paket. Paket baru menjadi V1, sedangkan perubahan paket aktif membuat versi baru.'],
-			['11', 'Gunakan ekspor untuk mengubah paket.', 'File dari tombol Ekspor indikator juga bisa diunggah kembali. Tab Indikator harus tetap memiliki kode SIMPEG dan judul kolomnya.']
+			['11', 'Ubah paket yang sudah ada.', 'Jabatan yang sudah memiliki KPI tidak ada di tab Template KPI. Gunakan Ekspor indikator pada jabatan tersebut, ubah datanya, lalu impor file ekspor kembali.']
 		];
 		const tutorialRows: Array<Array<string | number | null>> = [
 			['PANDUAN LENGKAP PENGISIAN INDIKATOR KPI'],
-			[`Panduan untuk jabatan ${position.name}, kode SIMPEG ${position.simpeg_code ?? 'tidak tersedia'}.`],
+			['Panduan ini berlaku untuk semua jabatan yang tercantum di tab Ref jabatan.'],
 			[],
 			['No.', 'Langkah', 'Petunjuk lengkap']
 		];
@@ -2814,24 +2810,23 @@
 			}
 		};
 
-		const referencePositions = [...positionKpiSettings].sort((first, second) => first.name.localeCompare(second.name, 'id'));
 		const referenceRows: Array<Array<string | number | null>> = [
-			['REFERENSI MASTER JABATAN SIMPEG'],
-			[`Daftar ${referencePositions.length} jabatan yang termuat pada menu Indikator KPI Jabatan saat file diunduh.`],
+			['JABATAN YANG BELUM MEMILIKI KPI'],
+			[`Daftar ${templatePositions.length} jabatan tanpa paket KPI saat file diunduh.`],
 			[],
-			['Kode SIMPEG Jabatan', 'Nama Jabatan', 'Kelompok Jabatan', 'Peran Akses', 'Status Paket', 'Jabatan Terpilih'],
-			...referencePositions.map((referencePosition) => {
-				const version = positionKpiExportVersion(referencePosition);
-				const status = version ? `V${version.version} ${version.status === 'ACTIVE' ? 'Aktif' : version.status === 'DRAFT' ? 'Draf' : 'Arsip'}, ${version.items.length} indikator` : 'Belum diatur';
+			['Kode SIMPEG Jabatan', 'Nama Jabatan', 'Kelompok Jabatan', 'Peran Akses', 'Status Paket', 'Jumlah Indikator'],
+			...(templatePositions.length > 0
+				? templatePositions.map(({ position: referencePosition }) => {
 				return [
 					referencePosition.simpeg_code ?? '',
 					referencePosition.name,
 					referencePosition.group_name,
 					referencePosition.access_role,
-					status,
-					referencePosition.id === position.id ? 'Ya' : ''
+					'Belum diatur',
+					0
 				];
-			})
+				})
+				: [['', 'Semua jabatan yang termuat sudah memiliki paket KPI.', '', '', '', null]])
 		];
 		const referenceSheet: PositionKpiWorkbookSheet = {
 			name: 'Ref jabatan',
@@ -2844,7 +2839,7 @@
 				A1: 1,
 				A2: 2,
 				...Object.fromEntries(['A4', 'B4', 'C4', 'D4', 'E4', 'F4'].map((cell) => [cell, 3])),
-				...Object.fromEntries(referencePositions.flatMap((_, rowIndex) => ['A', 'B', 'C', 'D', 'E', 'F'].map((column) => [
+				...Object.fromEntries(templatePositions.flatMap((_, rowIndex) => ['A', 'B', 'C', 'D', 'E', 'F'].map((column) => [
 					`${column}${rowIndex + 5}`,
 					5
 				])))
@@ -2852,7 +2847,7 @@
 			rowHeights: { 1: 32, 2: 38 }
 		};
 
-		downloadWorkbook(`template-kpi-${positionKpiFilenamePart(position.name)}.xlsx`, buildPositionKpiWorkbook([
+		downloadWorkbook('template-kpi-jabatan-tanpa-kpi.xlsx', buildPositionKpiWorkbook([
 			tutorialSheet,
 			templateSheet,
 			referenceSheet
@@ -5555,7 +5550,7 @@
 								<p class="muted-copy">Atur indikator, target, dan bobot dari master jabatan SIMPEG. Perubahan paket tersimpan sebagai versi baru.</p>
 							</div>
 							<div class="position-version-heading-actions">
-				<Button variant="outline" size="sm" onclick={downloadPositionKpiTemplate}><FileDown size={15} aria-hidden="true" />Unduh panduan + template Excel</Button>
+				<Button variant="outline" size="sm" onclick={downloadPositionKpiTemplate}><FileDown size={15} aria-hidden="true" />Unduh template jabatan tanpa KPI</Button>
 								<Button variant="outline" size="sm" disabled={positionKpiSettingsLoading} onclick={() => void loadPositionKpiSettings()}>{positionKpiSettingsLoading ? 'Memuat…' : 'Muat ulang'}</Button>
 							</div>
 						</header>
