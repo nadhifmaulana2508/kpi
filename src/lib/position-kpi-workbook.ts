@@ -99,7 +99,7 @@ function worksheetXml(sheet: PositionKpiWorkbookSheet): string {
 		? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((merge) => `<mergeCell ref="${merge}"/>`).join('')}</mergeCells>`
 		: '';
 
-	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${lastCell}"/>${freezePane}${columns}<sheetFormatPr defaultRowHeight="20"/><sheetData>${rows}</sheetData>${autoFilter}${merges}${validations}<pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>`;
+	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${lastCell}"/>${freezePane}<sheetFormatPr defaultRowHeight="20"/>${columns}<sheetData>${rows}</sheetData>${autoFilter}${merges}${validations}<pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>`;
 }
 
 function workbookXml(sheets: PositionKpiWorkbookSheet[]): string {
