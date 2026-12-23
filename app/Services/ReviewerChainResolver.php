@@ -37,7 +37,7 @@ class ReviewerChainResolver
             }
 
             $role = $reviewer->active ? $reviewerAssignment->position?->access_role : null;
-            if ($role && in_array($role, ['DIREKSI', 'KEPALA_DIVISI', 'KEPALA_BIDANG', 'KEPALA_CABANG', 'KORWIL'], true)) {
+            if ($role && in_array($role, ['DIREKSI', 'KEPALA_DIVISI', 'KEPALA_BIDANG', 'KEPALA_SUB_BIDANG', 'KEPALA_CABANG', 'KORWIL'], true)) {
                 if ($slots['P1'] === null) {
                     $slots['P1'] = $reviewer;
                 } elseif ($slots['P2'] === null) {
