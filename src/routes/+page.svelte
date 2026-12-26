@@ -5247,6 +5247,10 @@
 					<p>{identitiesError}</p>
 					<button type="button" class="identity-reload" onclick={() => void loadDemoIdentities()}>Muat ulang daftar</button>
 				</div>
+			{:else if identities.length === 0}
+				<div class="identity-load-state" role="status">
+					<p>Belum ada profil demo yang tersedia untuk dipilih.</p>
+				</div>
 			{:else}
 				<label class="field-label" for="identity-profile">Pilih profil demo</label>
 				<select id="identity-profile" class="text-input identity-select" bind:value={selectedIdentityId} disabled={identities.length === 0}>

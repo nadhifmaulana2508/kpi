@@ -16,7 +16,7 @@ class DemoIdentityController extends Controller
 {
     public function index(AccessRoleResolver $roles): JsonResponse
     {
-        $this->requireLocalDemo();
+        $this->requireDemoEnvironment();
 
         $demoAssignment = static fn ($query) => $query->demoOnly();
         $activeCycle = KpiCycle::query()
@@ -64,7 +64,7 @@ class DemoIdentityController extends Controller
 
     public function store(Request $request, DemoAccessContext $context): JsonResponse
     {
-        $this->requireLocalDemo();
+        $this->requireDemoEnvironment();
 
         $validated = $request->validate([
             'identity_id' => ['required', 'string', 'exists:employees,id'],
@@ -92,7 +92,7 @@ class DemoIdentityController extends Controller
 
     public function destroy(Request $request): JsonResponse
     {
-        $this->requireLocalDemo();
+        $this->requireDemoEnvironment();
 
         Auth::guard('web')->logout();
         $request->session()->invalidate();
@@ -101,9 +101,12 @@ class DemoIdentityController extends Controller
         return response()->json([], 204);
     }
 
-    private function requireLocalDemo(): void
+    private function requireDemoEnvironment(): void
     {
-        abort_unless(app()->environment('local'), 403, 'Pemilih profil hanya tersedia pada lingkungan lokal.');
+        $allowed = app()->environment('local', 'testing')
+            || (app()->environment('staging') && config('demo.data_allowed'));
+
+        abort_unless($allowed, 403, 'API data demo tidak aktif pada lingkungan ini.');
     }
 
     private function demoScenarioIdentityIds(): array
