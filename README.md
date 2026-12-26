@@ -33,7 +33,16 @@ Seeder lokal membangun ulang data simulasi. Jalankan `php artisan db:seed` hanya
 
 ## Deploy satu domain di aaPanel
 
-Clone repository ke folder project, lalu buat satu PHP Project dengan document root diarahkan ke folder `public` di dalam project. Gunakan PHP 8.4+, database MySQL/MariaDB, dan SSL untuk domain. Tidak perlu membuat Node.js Project.
+Build frontend di komputer development sebelum push. Hasil `public/tera` ikut disimpan di Git supaya server tidak perlu menjalankan Node.js. Setelah clone atau pull repository, buat satu PHP Project dengan document root diarahkan ke folder `public` di dalam project. Gunakan PHP 8.4+, database MySQL/MariaDB, dan SSL untuk domain. Tidak perlu membuat Node.js Project.
+
+Sebelum push perubahan frontend, dari root repository jalankan:
+
+```bash
+npm ci
+npm run build
+```
+
+Pastikan `public/tera/index.html` terbentuk, lalu commit perubahan source bersama hasil build di `public/tera`.
 
 Di terminal aaPanel, dari root hasil clone:
 
@@ -42,8 +51,7 @@ test -f .env || cp .env.example .env
 # Atur APP_URL, kredensial MySQL, APP_ENV=staging, APP_DEBUG=false,
 # dan DEMO_DATA_ALLOWED=true untuk demo sintetis sebelum melanjutkan.
 composer install --no-dev --optimize-autoloader
-npm ci
-npm run build
+test -s public/tera/index.html
 grep -q '^APP_KEY=base64:.\{20,\}$' .env || php artisan key:generate --force
 php artisan migrate --force
 ```
@@ -54,7 +62,7 @@ API demo hanya aktif di `local`, `testing`, atau `staging` dengan flag tersebut.
 php artisan db:seed --force
 ```
 
-Build frontend menghasilkan berkas ke `public/tera`; route Laravel `/` menampilkan aplikasi, sedangkan `/api` dan `/sanctum` tetap ditangani Laravel pada domain yang sama.
+Route Laravel `/` menampilkan `public/tera/index.html`, sedangkan `/api` dan `/sanctum` tetap ditangani Laravel pada domain yang sama.
 
 ## Referensi
 

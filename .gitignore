@@ -21,7 +21,6 @@
 /build
 /.output
 /public/build
-/public/tera
 /public/fonts-manifest.dev.json
 /public/hot
 /public/storage
